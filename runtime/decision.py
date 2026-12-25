@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
 
 from core.config import get_settings
+from core.outcomes import Outcome
 from data.validator import validate_ticker
 from exchange import ExchangeName
 from exchange.candles import confirm_candle, validate_candle_list
@@ -162,7 +163,7 @@ class DecisionScanner:
             volume, price, stamp = (_number(ticker.get(k)) for k in ("quote_volume_usdt_24h", "last_price", "exchange_timestamp"))
             if status != "TRADING" or "PERPETUAL" not in contract or quote != "USDT":
                 continue
-            if volume is None or volume < 50_000_000 or price is None or validate_ticker({"last": price}).value != "OK":
+            if volume is None or volume < 50_000_000 or price is None or validate_ticker({"last": price}) is not Outcome.OK:
                 continue
             if stamp is None or stamp > now + 5 or now - stamp > 120:
                 continue

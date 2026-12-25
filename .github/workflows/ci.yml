@@ -28,7 +28,7 @@ jobs:
       - name: Install project and development tools
         run: python -m pip install -e ".[dev]"
       - name: Compile source
-        run: python -m compileall -q core data exchange features liquidity microstructure models portfolio regime risk strategies execution backtest runtime scripts scripts
+        run: python -m compileall -q core data exchange features liquidity microstructure models portfolio regime risk strategies execution backtest runtime scripts
       - name: Run tests
         run: python -m pytest -q
       - name: Run read-only source audit
