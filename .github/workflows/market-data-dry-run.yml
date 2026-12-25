@@ -1,0 +1,42 @@
+name: PHOENIX public market-data dry run
+
+on:
+  push:
+    branches:
+      - phoenix-world-class-engine-2026-12-25
+
+permissions:
+  contents: read
+
+jobs:
+  public-market-data:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PHOENIX_PAPER_TRADING_ENABLED: "true"
+      PHOENIX_LIVE_TRADING_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install PHOENIX
+        run: python -m pip install -e .
+      - name: Run one public-data-only scan
+        shell: bash
+        run: |
+          set +e
+          python scripts/paper_scan.py --equity 10000 --symbols 1 > phoenix-dry-run.json 2>&1
+          status=$?
+          cat phoenix-dry-run.json
+          echo "scanner_exit_code=$status" >> "$GITHUB_OUTPUT"
+          exit "$status"
+      - name: Upload dry-run report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phoenix-public-market-dry-run
+          path: phoenix-dry-run.json
+          if-no-files-found: warn
+          retention-days: 7
