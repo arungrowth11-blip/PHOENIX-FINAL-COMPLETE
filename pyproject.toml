@@ -18,6 +18,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0,<9",
+    "pytest-asyncio>=0.23,<1",
     "ruff>=0.6,<1",
     "mypy>=1.10,<2",
 ]
@@ -48,4 +49,5 @@ strict = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py", "*_test.py"]
+asyncio_mode = "auto"
 addopts = "-ra --maxfail=50"
