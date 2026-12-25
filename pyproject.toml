@@ -30,7 +30,7 @@ include = [
     "microstructure", "microstructure.*", "models", "models.*",
     "portfolio", "portfolio.*", "regime", "regime.*", "risk", "risk.*",
     "strategies", "strategies.*", "execution", "execution.*",
-    "backtest", "backtest.*",
+    "backtest", "backtest.*", "runtime", "runtime.*",
 ]
 
 [tool.ruff]

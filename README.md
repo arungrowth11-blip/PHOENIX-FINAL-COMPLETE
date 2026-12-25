@@ -36,3 +36,10 @@ Audit: python scripts/vps_audit.py
 ## Release status
 
 The repository branch is a development snapshot. A successful GitHub upload does not imply that the source is complete, tests pass, the strategy has a validated edge, or the system is production-ready. Review CI and the risk/security review before any deployment decision.
+
+
+## Read-only decision scan
+
+Run one public-market-data cycle with: python scripts/paper_scan.py --equity 10000 --symbols 5
+
+It checks confirmed 4h/1h/15m/5m candles, explicit instrument metadata, authoritative USDT open interest, HMM/regime, multi-timeframe alignment, liquidity and risk gates. It emits CANDIDATE_ONLY or WAIT. It sends no live or paper orders. See docs/OPERATIONS.md for limits and remaining release gates.

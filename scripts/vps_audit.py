@@ -39,7 +39,7 @@ def main() -> int:
 
     modules = (
         "core", "data", "exchange", "features", "liquidity", "microstructure",
-        "models", "portfolio", "regime", "risk", "strategies", "execution", "backtest",
+        "models", "portfolio", "regime", "risk", "strategies", "execution", "backtest", "runtime",
     )
     for name in modules:
         try:
@@ -51,7 +51,7 @@ def main() -> int:
     required = (
         ".env.example", "AGENTS.md", "PHOENIX_PROTECTED_PATHS.txt",
         "pyproject.toml", "docs/ARCHITECTURE.md", "docs/RISK_SPEC.md",
-        "docs/DATA_SPEC.md", "tests/test_world_class_engine.py",
+        "docs/DATA_SPEC.md", "tests/test_world_class_engine.py", "docs/OPERATIONS.md", "runtime/decision.py", "scripts/paper_scan.py",
     )
     for name in required:
         check(f"required file {name}", (ROOT / name).is_file())
