@@ -9,7 +9,7 @@ from core.outcomes import Outcome, OK, STALE, UNKNOWN, outcome_from_action, acti
 from core.timeutils import utc_now, monotonic_now, drift_check
 from core.logging_setup import setup_logging, get_logger, CorrelationId
 from core.database import Database
-from core.config import get_settings, validate_settings, _parse_int, _parse_float
+from core.config import get_settings, validate_settings, _parse_int, _parse_float, SettingsError
 
 
 def test_outcomes_enum():
@@ -140,19 +140,24 @@ def test_config_validation_positive_kl():
 
 
 def test_config_validation_bounds():
-    """Test config parse int/float clamping."""
-    # _parse_int should clamp
-
-    # Should clamp to max
+    """Clamp numeric limits, but reject malformed values instead of hiding typos."""
     assert _parse_int(None, 50, 0, 10) == 50
-    # Test with explicit values
-    assert _parse_int("x", 5, 0, 10) == 5
-    assert _parse_int("15", 5, 0, 10) == 10  # clamped to max
-    assert _parse_int("-5", 5, 0, 10) == 0  # clamped to min
-
-    assert _parse_float("x", 5.0, 0.0, 10.0) == 5.0
-    assert _parse_float("15.0", 5.0, 0.0, 10.0) == 10.0  # clamped to max
-    assert _parse_float("-5.0", 5.0, 0.0, 10.0) == 0.0  # clamped to min
+    assert _parse_int("15", 5, 0, 10) == 10
+    assert _parse_int("-5", 5, 0, 10) == 0
+    assert _parse_float("15.0", 5.0, 0.0, 10.0) == 10.0
+    assert _parse_float("-5.0", 5.0, 0.0, 10.0) == 0.0
+    try:
+        _parse_int("x", 5, 0, 10)
+    except SettingsError:
+        pass
+    else:
+        raise AssertionError("malformed integer must fail closed")
+    try:
+        _parse_float("x", 5.0, 0.0, 10.0)
+    except SettingsError:
+        pass
+    else:
+        raise AssertionError("malformed float must fail closed")
 
     print("  PASS: test_config_validation_bounds")
 

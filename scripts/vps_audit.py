@@ -1,141 +1,65 @@
 #!/usr/bin/env python3
-"""vps_audit.py — READ-ONLY PHOENIX-local audit logic.
+"""Read-only source audit for PHOENIX. Any failed check returns exit code 1."""
+from __future__ import annotations
 
-This script performs audits of the PHOENIX FINAL local state only.
-It does NOT connect to exchanges, modify production systems, or expose secrets.
-
-Audit checks:
-- Python syntax validity
-- Import integrity for core foundation modules
-- Config file completeness
-- Database schema consistency
-- Log structure compliance
-- No stray production credentials
-
-Usage:
-    python scripts/vps_audit.py
-
-All operations are read-only against the local PHOENIX repository.
-"""
-
-import sys
-import os
-import json
 import ast
+import importlib
+import sys
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).parent.parent
-sys.path.insert(0, str(REPO_ROOT))
-
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 PASS = 0
 FAIL = 0
-WARNING = 0
 
 
-def check(name, condition, detail=""):
-    global PASS, FAIL, WARNING
+def check(name: str, condition: bool, detail: str = "") -> None:
+    global PASS, FAIL
     if condition:
         PASS += 1
-        print(f"  PASS: {name}")
+        print(f"PASS: {name}")
     else:
-        WARNING += 1
-        print(f"  FAIL: {name} {detail}")
+        FAIL += 1
+        print(f"FAIL: {name}" + (f" — {detail}" if detail else ""))
 
 
-def python_syntax_check(path):
-    """Check Python file has valid syntax."""
-    try:
-        with open(path, 'r') as f:
-            ast.parse(f.read())
-        check(f"Syntax: {path.name}", True)
-        return True
-    except SyntaxError as e:
-        check(f"Syntax: {path.name}", False, f"{e}")
-        return False
+def main() -> int:
+    print("PHOENIX FINAL — READ-ONLY SOURCE AUDIT")
+    print(f"Repository: {ROOT}")
+    python_files = sorted(
+        path for path in ROOT.rglob("*.py")
+        if not any(part in {".git", ".venv", "venv", "__pycache__"} for part in path.parts)
+    )
+    for path in python_files:
+        try:
+            ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            check(f"syntax {path.relative_to(ROOT)}", True)
+        except (OSError, SyntaxError) as exc:
+            check(f"syntax {path.relative_to(ROOT)}", False, str(exc))
 
+    modules = (
+        "core", "data", "exchange", "features", "liquidity", "microstructure",
+        "models", "portfolio", "regime", "risk", "strategies", "execution", "backtest",
+    )
+    for name in modules:
+        try:
+            importlib.import_module(name)
+            check(f"import {name}", True)
+        except Exception as exc:
+            check(f"import {name}", False, f"{type(exc).__name__}: {exc}")
 
-def import_check(module_name):
-    """Test that a module can be imported without error."""
-    try:
-        __import__(module_name)
-        check(f"Import: {module_name}", True)
-        return True
-    except Exception as e:
-        check(f"Import: {module_name}", False, str(e))
-        return False
+    required = (
+        ".env.example", "AGENTS.md", "PHOENIX_PROTECTED_PATHS.txt",
+        "pyproject.toml", "docs/ARCHITECTURE.md", "docs/RISK_SPEC.md",
+        "docs/DATA_SPEC.md", "tests/test_world_class_engine.py",
+    )
+    for name in required:
+        check(f"required file {name}", (ROOT / name).is_file())
 
-
-def file_exists(path):
-    check(f"File exists: {path.name}", path.exists())
-    return path.exists()
-
-
-def config_has_required():
-    """Check pyproject.toml has required Batch-1 sections."""
-    toml_path = REPO_ROOT / "pyproject.toml"
-    if not toml_path.exists():
-        check("pyproject.toml exists", False)
-        return False
-    content = toml_path.read_text()
-    required = ["[project]", "[tool.ruff]", "[tool.mypy]", "[tool.pytest.ini_options]"]
-    for req in required:
-        check(f"Config section: {req}", req in content)
-    return True
-
-
-def main():
-    print("=" * 60)
-    print("PHOENIX FINAL — VPS Audit (READ-ONLY LOCAL)")
-    print("=" * 60)
-    print(f"Repository: {REPO_ROOT}")
-    print()
-
-    # Python syntax checks for core files
-    print("--- Python Syntax Checks ---")
-    core_dir = REPO_ROOT / "core"
-    for f in sorted(core_dir.glob("*.py")):
-        python_syntax_check(f)
-
-    # Scripts
-    print()
-    print("--- Scripts ---")
-    vps_script = REPO_ROOT / "scripts" / "vps_audit.py"
-    python_syntax_check(vps_script)
-
-    # Module imports
-    print()
-    print("--- Module Import Checks ---")
-    for mod in ["core.outcomes", "core.timeutils", "core.logging_setup",
-                "core.config", "core.database"]:
-        import_check(mod)
-
-    # File checks
-    print()
-    print("--- File Presence Checks ---")
-    file_exists(REPO_ROOT / ".env.example")
-    file_exists(REPO_ROOT / "docs" / "RISK_SPEC.md")
-    file_exists(REPO_ROOT / "docs" / "DATA_SPEC.md")
-    file_exists(REPO_ROOT / "docs" / "ARCHITECTURE.md")
-    file_exists(REPO_ROOT / "tests" / "test_batch1.py")
-
-    # Config completeness
-    print()
-    print("--- Config Completeness ---")
-    config_has_required()
-
-    # Summary
-    print()
-    print("=" * 60)
-    total = PASS + FAIL + WARNING
-    print(f"Results: {PASS}/{total} passed, {FAIL} failed, {WARNING} warnings")
-    print("=" * 60)
-
-    if FAIL > 0:
-        sys.exit(1)
-    else:
-        print("Audit complete — no critical failures.")
-        sys.exit(0)
+    total = PASS + FAIL
+    print(f"RESULT: {PASS}/{total} passed; {FAIL} failed")
+    return 1 if FAIL else 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

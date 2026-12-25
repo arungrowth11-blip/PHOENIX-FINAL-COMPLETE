@@ -4,11 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "phoenix-final"
-version = "0.1.0"
-description = "Predictive Hybrid Engine for Omni-market Networked Intelligence eXecution"
+version = "0.2.0"
+description = "Fail-closed, paper-only multi-exchange perpetual futures research engine"
 requires-python = ">=3.11,<3.13"
 license = "MIT"
-
 dependencies = [
     "numpy>=1.24.0",
     "pandas>=2.1.0",
@@ -16,28 +15,21 @@ dependencies = [
     "aiohttp>=3.9,<4",
 ]
 
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0,<9",
+    "ruff>=0.6,<1",
+    "mypy>=1.10,<2",
+]
+
 [tool.setuptools.packages.find]
 include = [
-    "core",
-    "core.*",
-    "data",
-    "data.*",
-    "exchange",
-    "exchange.*",
-    "features",
-    "features.*",
-    "liquidity",
-    "liquidity.*",
-    "microstructure",
-    "microstructure.*",
-    "models",
-    "models.*",
-    "portfolio",
-    "portfolio.*",
-    "regime",
-    "regime.*",
-    "risk",
-    "risk.*",
+    "core", "core.*", "data", "data.*", "exchange", "exchange.*",
+    "features", "features.*", "liquidity", "liquidity.*",
+    "microstructure", "microstructure.*", "models", "models.*",
+    "portfolio", "portfolio.*", "regime", "regime.*", "risk", "risk.*",
+    "strategies", "strategies.*", "execution", "execution.*",
+    "backtest", "backtest.*",
 ]
 
 [tool.ruff]

@@ -1,40 +1,18 @@
-# Data Specification (Batch 1)
+# PHOENIX Data Specification
 
-## Overview
-Data integrity is paramount. Never manufacture missing exchange data. Preserve timestamps and timezone semantics. Use closed/confirmed candles only. Minimum warm-up candles required.
+## Market-data rules
 
-## Candle Data Requirements
+- Use public market-data endpoints only.
+- Use USDT-margined perpetual instruments only.
+- Preserve exchange timestamps and normalize timezone semantics.
+- Reject NaN, infinity, impossible OHLC relationships, negative volume, duplicate or out-of-order candles.
+- Only confirmed/closed candles may enter strategy feature calculations.
+- Missing evidence remains UNKNOWN / DATA_UNAVAILABLE; it is never converted to a positive signal.
 
-| Field | Type | Validation |
-|-------|------|------------|
-| `open` | float | > 0, must be <= high |
-| `high` | float | >= max(open, close), > 0 |
-| `low` | float | <= min(open, close), > 0 |
-| `close` | float | > 0, must be <= high |
-| `volume` | float | >= 0 |
-| `quote_volume` | float | optional |
+## Multi-timeframe contract
 
-## Timestamp Semantics
-- All timestamps must be UTC ISO-8601: `YYYY-MM-DDTHH:MM:SSZ`
-- Stale data: candles older than `OK_TIMEOUT_SECONDS` (default 300s) must trigger STALE outcome.
-- Clock drift checked via `timeutils.drift_check()` (max 5s default).
+The decision stack is ordered as 4h macro -> 1h trend -> 15m signal -> 5m entry. Each evidence item carries a UTC timestamp, directional bias, strength and explicit confirmation flag. Out-of-order or unconfirmed evidence is rejected.
 
-## Validation Rules (enforced in `database.py:validate_candle()`)
-- `high >= max(open, close)`
-- `low <= min(open, close)`
-- `high >= low`
-- `volume >= 0`
-- Price positivity: all OHLC > 0
-- No impossible OHLC relationships
+## Lookahead prevention
 
-## Duplicate Prevention
-- `UNIQUE(symbol, timeframe, open_time)` on `candles` table
-- `UNIQUE(symbol, timeframe, candle_id)` on `signals` table
-
-## Status Fields
-- Candle status: `confirmed` only (stale/unconfirmed candles excluded at data ingestion)
-- Signal status: `pending` -> `executed` or `rejected`
-
-## Fail-Closed Behavior
-- Missing data -> UNKNOWN outcome, not silently converted to zero.
-- Abnormal spreads or invalid volume -> STALE, proceed to WAIT.
+Backtest strategies receive only history through the current confirmed candle. Any resulting order intent is executed at the next candle open. Same-candle close fills are not permitted by the backtest harness.

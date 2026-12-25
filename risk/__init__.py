@@ -1,23 +1,10 @@
-# risk — Risk controls with priority over signal generation
-# ---------------------------------------------------------------------------
-# CVaR, drawdown, correlation, liquidity, volatility and portfolio heat
-# must be enforced through deterministic risk gates.
-# A missing or unreliable feature must be UNKNOWN, not silently converted
-# to zero or a positive signal.
-# Kelly must be fractional and bounded.
-
-from .capital import max_position_size, kelly_fraction
-from .drawdown import drawdown_check, DrawdownState
-from .cvar import cvar_check, CVaRState
-from .gates import risk_gate, RiskGateResult
+"""Fail-closed deterministic portfolio risk controls."""
+from .capital import kelly_fraction, max_position_size
+from .cvar import CVaRState, cvar_check
+from .drawdown import DrawdownState, drawdown_check
+from .gates import RiskGateResult, risk_gate
 
 __all__ = [
-    "max_position_size",
-    "kelly_fraction",
-    "drawdown_check",
-    "DrawdownState",
-    "cvar_check",
-    "CVaRState",
-    "risk_gate",
-    "RiskGateResult",
+    "kelly_fraction", "max_position_size", "CVaRState", "cvar_check",
+    "DrawdownState", "drawdown_check", "RiskGateResult", "risk_gate",
 ]
