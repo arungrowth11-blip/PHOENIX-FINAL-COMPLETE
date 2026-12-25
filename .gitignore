@@ -1,0 +1,61 @@
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+secrets/
+credentials/
+runtime/secrets/
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+env/
+bot_env/
+
+# Runtime/data artifacts
+runtime/logs/*
+runtime/state/*
+runtime/reports/*
+data/raw/*
+data/processed/*
+data/cache/*
+models/artifacts/*
+backtest/results/*
+optimizer/results/*
+
+# Databases
+*.db
+*.sqlite
+*.sqlite3
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Temporary
+*.tmp
+*.swp
+*.bak
+*.old
+
+# Build metadata
+*.egg-info/
+
+# Local backup copies
+*.backup-*
