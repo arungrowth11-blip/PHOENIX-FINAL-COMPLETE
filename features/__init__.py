@@ -1,8 +1,10 @@
-"""PHOENIX feature-engineering package.
+"""Deterministic feature engineering with confirmed-candle requirements."""
+from .indicators import (
+    FeatureSnapshot, atr, build_feature_snapshot, ema, realized_volatility, rsi,
+)
+from .multi_timeframe import MultiTimeframeContext, TimeframeEvidence
 
-Feature extraction is deliberately fail-closed:
-missing, malformed, insufficient, or future-leaking inputs must not be
-converted into neutral numeric values and must not create a trading decision.
-
-Concrete feature implementations are added in the Batch 3 feature passes.
-"""
+__all__ = [
+    "FeatureSnapshot", "atr", "build_feature_snapshot", "ema",
+    "realized_volatility", "rsi", "MultiTimeframeContext", "TimeframeEvidence",
+]

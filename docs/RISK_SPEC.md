@@ -1,23 +1,22 @@
-# Risk Specification (Batch 1)
+# PHOENIX Risk Specification
 
-## Overview
-Risk controls have priority over signal generation. All sizing must have hard clamps. Kelly must be fractional and bounded. CVaR, drawdown, correlation, liquidity, volatility and portfolio heat must be enforced through deterministic risk gates.
+Risk gates are evaluated before any paper order is constructed. Missing or insufficient evidence returns a blocked result.
 
-## Batch-1 Risk Gates (enforced via config validation)
+## Controls in this branch
 
-| Gate | Variable | Type | Bounds | Source |
-|------|----------|------|--------|--------|
-| Max position size | `RISK_MAX_POSITION_PCT` | float | (0, 50] | `config.py` |
-| Max daily loss | `RISK_MAX_DAILY_LOSS_PCT` | float | (0, 90] | `config.py` |
-| Kelly fraction | `RISK_KELLY_FRACTION` | float | (0, 1] | `config.py` |
-| CVaR confidence | `RISK_CVAR_CONFIDENCE` | float | (0.5, 0.999] | `config.py` |
+- risk/capital.py: risk-budget position sizing, notional cap and bounded fractional Kelly.
+- risk/drawdown.py: peak-to-current equity drawdown stop.
+- risk/cvar.py: empirical historical CVaR using decimal returns and minimum sample size.
+- risk/gates.py: combines drawdown, CVaR and position-size checks.
 
-## Fail-Closed Behavior
-- Any missing or unreliablesignal feature must return **UNKNOWN**, not zero or positive.
-- If a risk gate cannot be validated, the system must degrade to `WAIT`/`UNKNOWN` rather than proceed.
-- Configuration errors raise `SettingsError` and halt initialization.
+## Important semantics
 
-## Implementation Notes
-- All risk values are validated in `config.py:_validate()` with hard clamps via `_parse_float()`.
-- Kelly fraction is fractional (bounded 0.01–1.0) and never used to manufacture a signal.
-- CVaR is referenced in spec; full computation is Batch 2.
+- Percent parameters use percentage points: 0.5 means 0.5%.
+- CVaR needs at least 30 finite observations by default.
+- A failed or unavailable risk gate produces quantity zero.
+- Position size is a quantity of the base asset and is not a margin estimate.
+- The paper ledger in this release does not model liquidation, maintenance margin, funding, borrow, exchange risk tiers or partial fills.
+
+## Required future controls
+
+Portfolio heat, correlation, volatility scaling, stress scenarios, gap/slippage stress, liquidity capacity, concentration limits, kill-switch governance and independent risk review must be integrated before any real-money consideration.

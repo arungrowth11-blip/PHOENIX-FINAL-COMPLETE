@@ -1,0 +1,80 @@
+name: PHOENIX public market-data dry run
+
+on:
+  push:
+    branches:
+      - phoenix-world-class-engine-2026-12-25
+
+permissions:
+  contents: read
+
+jobs:
+  public-market-data:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PHOENIX_PAPER_TRADING_ENABLED: "true"
+      PHOENIX_LIVE_TRADING_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install PHOENIX
+        run: python -m pip install -e .
+      - name: Diagnose public exchange connectivity
+        continue-on-error: true
+        run: |
+          python - <<'PY'
+          import asyncio, json
+          import aiohttp
+
+          URLS = {
+              "bybit_time": "https://api.bybit.com/v5/market/time",
+              "bybit_btc_ticker": "https://api.bybit.com/v5/market/tickers?category=linear&symbol=BTCUSDT",
+              "binance_time": "https://fapi.binance.com/fapi/v1/time",
+              "binance_btc_book": "https://fapi.binance.com/fapi/v1/ticker/bookTicker?symbol=BTCUSDT",
+          }
+
+          async def main():
+              timeout = aiohttp.ClientTimeout(total=12)
+              async with aiohttp.ClientSession(timeout=timeout) as session:
+                  for name, url in URLS.items():
+                      try:
+                          async with session.get(url) as response:
+                              body = await response.text()
+                              try:
+                                  payload = json.loads(body)
+                                  summary = {
+                                      "http_status": response.status,
+                                      "top_level_keys": list(payload)[:12] if isinstance(payload, dict) else type(payload).__name__,
+                                      "retCode": payload.get("retCode") if isinstance(payload, dict) else None,
+                                      "serverTime": payload.get("serverTime") if isinstance(payload, dict) else None,
+                                      "time": payload.get("time") if isinstance(payload, dict) else None,
+                                  }
+                              except Exception:
+                                  summary = {"http_status": response.status, "body_prefix": body[:250]}
+                              print(json.dumps({"endpoint": name, **summary}))
+                      except Exception as exc:
+                          print(json.dumps({"endpoint": name, "exception": type(exc).__name__, "message": str(exc)[:250]}))
+
+          asyncio.run(main())
+          PY
+      - name: Run one public-data-only scan
+        shell: bash
+        run: |
+          set +e
+          python scripts/paper_scan.py --equity 10000 --symbols 1 > phoenix-dry-run.json 2>&1
+          status=$?
+          cat phoenix-dry-run.json
+          echo "scanner_exit_code=$status" >> "$GITHUB_OUTPUT"
+          exit "$status"
+      - name: Upload dry-run report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phoenix-public-market-dry-run
+          path: phoenix-dry-run.json
+          if-no-files-found: warn
+          retention-days: 7
