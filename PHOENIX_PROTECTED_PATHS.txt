@@ -1,0 +1,24 @@
+PROTECTED PRODUCTION PATHS
+==========================
+
+DO NOT MODIFY:
+ /home/ubuntu/power-crypto-bot
+ /home/ubuntu/power-crypto-bot/.env
+ /home/ubuntu/ManusBot
+ /home/ubuntu/ManusBot/.env
+
+DO NOT STOP/RESTART:
+ crypto-bot-v2.service
+ crypto-bot-monitor.service
+ redis-server.service
+ mariadb.service
+ nginx.service
+
+DO NOT USE:
+ existing production ports
+ existing production databases
+ existing production Redis
+ existing production credentials
+
+PHOENIX RULE:
+Only files under /home/phoenix/phoenix-final may be created or modified during Batch 0.
