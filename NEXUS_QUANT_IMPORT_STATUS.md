@@ -42,7 +42,11 @@ Repository-root workflows:
 - `.github/workflows/nexus-quant-ci.yml`: Python 3.11, 3.12, 3.13 test matrix, compile, wheel/sdist build.
 - `.github/workflows/nexus-quant-live-paper-e2e.yml`: independent live public-data validation for all three venues and real-data scan + isolated paper-account checks.
 
-GitHub CI run `51944905192` passed: Python 3.11, 3.12 and 3.13 each reported 44 passed; the wheel and sdist package build also passed. The latest source-manifest-only rerun is being checked separately. The live three-venue gate has **not** passed (Binance 451 / Bybit 403; OKX passed). Under the requested release rule, no draft PR is opened until all venue checks pass.
+GitHub CI run `51945104546` passed on source commit `095dde4232d9b89d99293c1c3d8e19e650619477`: Python 3.11, 3.12 and 3.13 each reported 44 passed; wheel and sdist package build passed.
+- Corrected real exchange + paper E2E run `51945104544` completed **failure** on the strict release gate: Binance HTTP 451 (official restricted-location eligibility response); Bybit HTTP 403 (CloudFront country block); OKX passed with 558 markets and 79 closed candles per 4h/1h/30m.
+- The matching paper scan reported Binance and Bybit `DATA_UNAVAILABLE`; OKX `SCAN_COMPLETE` for 1 symbol with 0 candidates. All three paper accounts initialized, and zero live / zero paper orders were submitted.
+- The E2E workflow now runs both diagnostics even after the first error, preserves exit codes with `pipefail`, and fails the combined gate unless every venue passes. No exchange restriction was bypassed.
+- Because the requested three-venue public-data gate is not green, **no draft PR has been opened**. The clean source-import branch remains unmerged and isolated.
 
 ## Explicit non-production gates
 
