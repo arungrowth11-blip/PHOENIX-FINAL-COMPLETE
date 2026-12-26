@@ -8,8 +8,8 @@ Archive SHA-256: `94d2518c782c1a0c0eafb025693ce11c48713a2035d0be513b19a038471a11
 
 ## Source integrity and cleanup
 
-- The supplied source ZIP passed its ZIP CRC/integrity check.
-- A per-file SHA-256 manifest is included at `nexus_quant/SOURCE_MANIFEST.sha256`.
+- The supplied source ZIP passed its ZIP CRC/integrity check; archive SHA-256: `94d2518c782c1a0c0eafb025693ce11c48713a2035d0be513b19a038471a1163`.
+- `nexus_quant/SOURCE_MANIFEST.sha256` contains 49 per-file SHA-256 entries covering every other file in the clean NEXUS tree. The manifest itself is excluded from its own hash list.
 - The adapter diagnostic requires Binance, Bybit and OKX each to validate live public market metadata and confirmed candles.
 - `nexus_quant/scripts/paper_e2e_check.py` performs real public-data scans independently per venue and initializes isolated temporary SQLite paper accounts. It asserts no live or paper orders are submitted.
 - Excluded the archived `nexus_quant/data/nexus_quant.sqlite3` runtime database. The application creates its own database on startup.
@@ -30,8 +30,11 @@ PHOENIX exchange/strategy modules were not imported at runtime because their mar
 - Python compile check passed.
 - Offline wheel build, installation and import smoke passed.
 - Source ZIP SHA-256 and CRC verified.
-- Native live public-data diagnostics were blocked in this build environment by DNS resolution/timeouts for all three exchange hosts.
-- Real-data paper E2E initialized local accounts but all exchange scans returned DATA_UNAVAILABLE under the same outbound network restriction. No orders were submitted.
+- Local container native exchange requests were blocked by DNS resolution/timeouts; this was separately checked on GitHub-hosted runners using the application's own adapters.
+- GitHub public-data run `51944974688`: OKX adapter passed with 558 USDT linear swap markets and 79 confirmed bars for each of 4h/1h/30m. Binance returned HTTP 451 with an official restricted-location eligibility response; Bybit returned HTTP 403 with a CloudFront country block response.
+- The same run's paper-only E2E created isolated accounts on all three venues. OKX completed a real-data scan of 1 symbol (0 candidates, correctly no entry); Binance and Bybit returned DATA_UNAVAILABLE. All results reported zero live orders and zero paper orders.
+- The first E2E attempt had a shell pipeline that masked nonzero diagnostic exit codes. That was fixed with `pipefail`, both diagnostics are now always recorded, and a combined three-venue gate correctly returns failure when any venue is blocked. The latest corrected run is `51944974688` (failure by design due to the two venue access restrictions), not a pass.
+- No data was substituted, no location restrictions were bypassed, and no orders were submitted.
 
 ## GitHub Actions gates
 
@@ -39,7 +42,7 @@ Repository-root workflows:
 - `.github/workflows/nexus-quant-ci.yml`: Python 3.11, 3.12, 3.13 test matrix, compile, wheel/sdist build.
 - `.github/workflows/nexus-quant-live-paper-e2e.yml`: independent live public-data validation for all three venues and real-data scan + isolated paper-account checks.
 
-These gates must complete successfully before release-candidate verification or a draft PR.
+GitHub CI run `51944905192` passed: Python 3.11, 3.12 and 3.13 each reported 44 passed; the wheel and sdist package build also passed. The latest source-manifest-only rerun is being checked separately. The live three-venue gate has **not** passed (Binance 451 / Bybit 403; OKX passed). Under the requested release rule, no draft PR is opened until all venue checks pass.
 
 ## Explicit non-production gates
 
