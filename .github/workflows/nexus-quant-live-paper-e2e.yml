@@ -35,9 +35,46 @@ jobs:
       - name: Install NEXUS runtime
         run: python -m pip install --upgrade pip && python -m pip install -e .
       - name: Verify Binance, Bybit and OKX public market data independently
+        continue-on-error: true
         run: set -o pipefail; python scripts/live_exchange_check.py | tee live-exchange-check.json
       - name: Run real-data scan plus isolated local paper-account E2E on all three venues
+        continue-on-error: true
         run: set -o pipefail; python scripts/paper_e2e_check.py | tee paper-e2e-check.json
+      - name: Enforce the combined three-venue release gate
+        if: always()
+        run: |
+          python - <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          expected = {"BINANCE", "BYBIT", "OKX"}
+          def read(path):
+              try:
+                  return json.loads(Path(path).read_text(encoding="utf-8"))
+              except Exception as exc:
+                  print(f"{path}: report unavailable or invalid: {exc}")
+                  return None
+
+          live = read("live-exchange-check.json")
+          paper = read("paper-e2e-check.json")
+          live_results = {item.get("exchange", "").split("_")[0]: item for item in (live or {}).get("results", [])}
+          paper_results = {item.get("exchange"): item for item in (paper or {}).get("results", [])}
+          live_ok = bool(live and live.get("read_only") and live.get("no_orders")
+                         and expected <= set(live_results)
+                         and all(live_results[name].get("available") is True for name in expected))
+          paper_ok = bool(paper and paper.get("live_orders_submitted") == 0
+                          and paper.get("paper_orders_submitted") == 0
+                          and expected <= set(paper_results)
+                          and all(item.get("passed") is True
+                                  and item.get("paper_account_initialized") is True
+                                  and item.get("live_orders_submitted") == 0
+                                  and item.get("paper_orders_submitted") == 0
+                                  for item in paper_results.values() if item.get("exchange") in expected))
+          print(json.dumps({"live_three_venue_gate": live_ok, "paper_three_venue_gate": paper_ok,
+                            "expected_exchanges": sorted(expected)}, indent=2))
+          sys.exit(0 if live_ok and paper_ok else 1)
+          PY
       - name: Upload actual exchange and paper E2E reports
         if: always()
         uses: actions/upload-artifact@v4
