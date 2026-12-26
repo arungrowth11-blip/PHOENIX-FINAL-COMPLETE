@@ -61,11 +61,17 @@ class BybitLinearPublic(PublicExchange):
                     and item.get("quoteCoin") == "USDT" and item.get("settleCoin") == "USDT") or not ticker:
                 continue
             try:
-                market = Market(self.name, symbol, symbol, str(item["baseCoin"]), "USDT",
-                                float(ticker["turnover24h"]), float(ticker["lastPrice"]),
-                                float(ticker["bid1Price"]) if float(ticker.get("bid1Price", 0)) > 0 else None,
-                                float(ticker["ask1Price"]) if float(ticker.get("ask1Price", 0)) > 0 else None,
-                                ticker_time)
+                bid_raw = str(ticker["bid1Price"])
+                ask_raw = str(ticker["ask1Price"])
+                bid_value = float(bid_raw) if float(bid_raw) > 0 else None
+                ask_value = float(ask_raw) if float(ask_raw) > 0 else None
+                market = Market(
+                    self.name, symbol, symbol, str(item["baseCoin"]), "USDT",
+                    float(ticker["turnover24h"]), float(ticker["lastPrice"]),
+                    bid_value, ask_value, ticker_time, str(ticker["lastPrice"]),
+                    bid_raw if bid_value is not None else None,
+                    ask_raw if ask_value is not None else None,
+                )
                 markets.append(validate_market(market))
             except (KeyError, TypeError, ValueError):
                 continue
