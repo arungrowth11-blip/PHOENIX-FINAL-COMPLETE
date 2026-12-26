@@ -63,6 +63,7 @@ class Settings:
     auth_enabled: bool = _bool("AUTH_ENABLED", False)
     cookie_secure: bool = _bool("COOKIE_SECURE", False)
     trusted_proxy_tls: bool = _bool("TRUST_PROXY_TLS", False)
+    trusted_proxy_ips: str = os.getenv("TRUSTED_PROXY_IPS", "127.0.0.1")
     session_secret: str = os.getenv("SESSION_SECRET", "")
     session_ttl_hours: int = _int("SESSION_TTL_HOURS", 12, 1, 72)
     identity_database_path: Path = Path(os.getenv("IDENTITY_DATABASE_PATH", "./data/system.sqlite3"))
