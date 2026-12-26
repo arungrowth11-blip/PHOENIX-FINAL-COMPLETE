@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nexus-quant"
-version = "0.2.2"
+version = "0.3.0"
 description = "Multi-exchange, fail-closed crypto perpetuals research and paper-trading terminal"
 requires-python = ">=3.11"
 dependencies = [
@@ -14,6 +14,7 @@ dependencies = [
   "pydantic>=2.8,<3.0",
   "python-dotenv>=1.0,<2.0",
   "jinja2>=3.1,<4.0",
+  "argon2-cffi>=23.1,<26",
 ]
 
 [project.optional-dependencies]
