@@ -11,6 +11,7 @@ from typing import Any
 
 from app.derivatives.models import FundingEvent, InstrumentSpec, MaintenanceTier
 from app.market_data.models import Candle, Market
+from app.market_data.validation import DataValidationError, validate_candles
 
 
 class HistoricalDataError(RuntimeError):
@@ -196,24 +197,41 @@ def load_archive(path: Path) -> HistoricalDataset:
         for timeframe in ("4h", "1h", "30m")
     }
     mark_candles = tuple(_candle(row) for row in read("mark_30m.json"))
-    if any(item.mark_price is None for item in funding):
-        raise HistoricalDataError("Funding event lacks its exact historical mark price")
+    if any(item.mark_price is None or item.mark_price <= 0 for item in funding):
+        raise HistoricalDataError("Funding event lacks its exact positive historical mark price")
+    funding_times = [item.funding_time_ms for item in funding]
+    if funding_times != sorted(set(funding_times)):
+        raise HistoricalDataError("Funding events are duplicated or not chronologically ordered")
+    if any(ts % 60_000 for ts in funding_times):
+        raise HistoricalDataError("Funding timestamp is not aligned to the exact 1m mark candle")
+    if any(not (int(manifest["start_ms"]) <= ts <= int(manifest["end_ms"])) for ts in funding_times):
+        raise HistoricalDataError("Funding event falls outside the declared dataset window")
     if instrument.canonical_symbol != market.symbol or instrument.exchange != market.exchange:
         raise HistoricalDataError("Instrument contract does not match historical market")
-    for timeframe, rows in candles.items():
-        if len(rows) < 60:
-            raise HistoricalDataError(f"Insufficient {timeframe} candles for an EMA50 OOS replay")
-        interval_ms = {"4h": 14_400_000, "1h": 3_600_000, "30m": 1_800_000}[timeframe]
-        for left, right in zip(rows, rows[1:]):
-            if right.open_time_ms - left.open_time_ms != interval_ms:
-                raise HistoricalDataError(f"{timeframe} historical data has a gap/duplicate")
-    for left, right in zip(mark_candles, mark_candles[1:]):
-        if right.open_time_ms-left.open_time_ms != 1_800_000:
-            raise HistoricalDataError("Historical 30m mark-price series has a gap/duplicate")
+    try:
+        for timeframe, rows in candles.items():
+            if len(rows) < 60:
+                raise HistoricalDataError(f"Insufficient {timeframe} candles for an EMA50 OOS replay")
+            interval_ms = {"4h": 14_400_000, "1h": 3_600_000, "30m": 1_800_000}[timeframe]
+            for left, right in zip(rows, rows[1:]):
+                if right.open_time_ms - left.open_time_ms != interval_ms:
+                    raise HistoricalDataError(f"{timeframe} historical data has a gap/duplicate")
+            if rows[0].open_time_ms < int(manifest["start_ms"]) or rows[-1].close_time_ms >= int(manifest["end_ms"]):
+                raise HistoricalDataError(f"{timeframe} candles escape the declared collection window")
+            validate_candles(rows, timeframe, int(manifest["end_ms"]), min_bars=60, max_missing_bars=0)
+        if len(mark_candles) != len(candles["30m"]):
+            raise HistoricalDataError("Historical 30m traded and mark-price bar counts differ")
+        validate_candles(mark_candles, "30m", int(manifest["end_ms"]), min_bars=60, max_missing_bars=0)
+    except DataValidationError as exc:
+        raise HistoricalDataError(f"Historical OHLC/clock validation failed: {exc}") from exc
     trade30 = candles["30m"]
     mark_map = {row.open_time_ms: row for row in mark_candles}
     if any(row.open_time_ms not in mark_map for row in trade30):
         raise HistoricalDataError("Historical 30m trade and mark series are not aligned")
+    if instrument.source_timestamp_ms <= 0 or instrument.source.startswith("TEST"):
+        raise HistoricalDataError("Historical dataset uses test-only or missing contract specification provenance")
+    if any(tier.source_timestamp_ms <= 0 or tier.source.startswith("TEST") for tier in tiers):
+        raise HistoricalDataError("Historical dataset uses test-only or missing maintenance tier provenance")
     if len(tiers) == 0:
         raise HistoricalDataError("Historical dataset contains no maintenance tiers")
     return HistoricalDataset(
