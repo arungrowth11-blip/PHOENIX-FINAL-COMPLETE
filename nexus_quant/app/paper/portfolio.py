@@ -4,10 +4,16 @@ import json
 import math
 import uuid
 from datetime import datetime, timezone
-from typing import Any
+from decimal import Decimal
+from typing import Any, Iterable
 
 from app.config import Settings
 from app.db import Database
+from app.derivatives.accounting import (
+    DerivativeAccountingError, build_isolated_position, contract_notional,
+    floor_to_step, funding_cashflow, round_price, tier_for_notional,
+)
+from app.derivatives.models import D, FundingEvent, InstrumentSpec, MaintenanceTier
 
 
 def now_utc() -> str:
@@ -15,7 +21,11 @@ def now_utc() -> str:
 
 
 def _direction(side: str) -> int:
-    return 1 if side == "LONG" else -1
+    if side == "LONG":
+        return 1
+    if side == "SHORT":
+        return -1
+    raise ValueError("side must be LONG or SHORT")
 
 
 class RiskRejected(ValueError):
@@ -23,21 +33,21 @@ class RiskRejected(ValueError):
 
 
 class PaperPortfolio:
-    """Persistent 1x, fee/slippage-aware paper perpetual ledger. Never submits exchange orders."""
+    """Persistent linear-perpetual paper ledger. It has no live-order interface."""
 
     def __init__(self, database: Database, settings: Settings):
         self.db = database
         self.settings = settings
         timestamp = now_utc()
         with self.db.connect() as conn:
-            conn.execute("INSERT OR IGNORE INTO paper_accounts(id,initial_equity,realized_pnl,created_at,updated_at) VALUES(1,?,0,?,?)",
-                         (settings.paper_equity_usdt, timestamp, timestamp))
-        with self.db.connect() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO paper_accounts(id,initial_equity,realized_pnl,created_at,updated_at) VALUES(1,?,0,?,?)",
+                (settings.paper_equity_usdt, timestamp, timestamp),
+            )
             conn.execute(
                 "INSERT OR IGNORE INTO paper_risk_state(id,peak_equity,updated_at) VALUES(1,?,?)",
                 (settings.paper_equity_usdt, timestamp),
             )
-        # Establish the current UTC risk day on startup; subsequent restarts retain its baseline.
         self.account()
 
     def _rows(self, conn):
@@ -46,7 +56,11 @@ class PaperPortfolio:
     def _account_snapshot(self, conn) -> dict[str, Any]:
         account = conn.execute("SELECT * FROM paper_accounts WHERE id=1").fetchone()
         open_rows = self._rows(conn)
-        unrealized = sum(_direction(r["side"]) * (r["mark_price"] - r["entry_price"]) * r["quantity"] for r in open_rows)
+        unrealized = sum(
+            _direction(r["side"]) * (float(r["mark_price"]) - float(r["entry_price"]))
+            * float(r["quantity"]) * float(r["contract_multiplier"] or 1)
+            for r in open_rows
+        )
         equity = float(account["initial_equity"] + account["realized_pnl"] + unrealized)
         peak_row = conn.execute("SELECT peak_equity FROM paper_risk_state WHERE id=1").fetchone()
         peak_equity = float(peak_row["peak_equity"]) if peak_row else float(account["initial_equity"])
@@ -56,7 +70,14 @@ class PaperPortfolio:
                          (peak_equity, now_utc()))
         drawdown_pct = max(0.0, (peak_equity - equity) / peak_equity * 100.0)
         margin = sum(float(r["margin_used"]) for r in open_rows)
-        open_risk = sum(float(r["quantity"]) * abs(float(r["entry_price"]) - float(r["stop_price"])) for r in open_rows)
+        open_risk = sum(
+            float(r["quantity"]) * float(r["contract_multiplier"] or 1)
+            * abs(float(r["entry_price"]) - float(r["stop_price"]))
+            for r in open_rows
+        )
+        funding_paid = sum(
+            float(r["funding_paid"] or 0) for r in conn.execute("SELECT funding_paid FROM paper_positions").fetchall()
+        )
         day_key = datetime.now(timezone.utc).date().isoformat()
         daily_row = conn.execute("SELECT starting_equity FROM paper_daily_snapshots WHERE day_utc=?",
                                  (day_key,)).fetchone()
@@ -68,17 +89,25 @@ class PaperPortfolio:
             day_start_equity = float(daily_row["starting_equity"])
         daily_pnl = equity - day_start_equity
         return {
-            "currency": "USDT", "initial_equity": float(account["initial_equity"]),
-            "realized_pnl": float(account["realized_pnl"]), "unrealized_pnl": float(unrealized),
-            "equity": equity, "available_equity": max(0.0, equity - margin),
-            "margin_used": float(margin), "open_positions": len(open_rows),
-            "open_risk_usdt": float(open_risk), "daily_pnl": daily_pnl,
+            "currency": "USDT",
+            "initial_equity": float(account["initial_equity"]),
+            "realized_pnl": float(account["realized_pnl"]),
+            "unrealized_pnl": float(unrealized),
+            "funding_cashflow_total": float(funding_paid),
+            "equity": equity,
+            "available_equity": max(0.0, equity - margin),
+            "margin_used": float(margin),
+            "open_positions": len(open_rows),
+            "open_risk_usdt": float(open_risk),
+            "daily_pnl": daily_pnl,
             "daily_start_equity": float(day_start_equity),
             "daily_loss_limit_usdt": float(day_start_equity * self.settings.max_daily_loss_pct / 100),
-            "peak_equity": peak_equity, "drawdown_pct": drawdown_pct,
+            "peak_equity": peak_equity,
+            "drawdown_pct": drawdown_pct,
             "max_drawdown_pct": float(self.settings.max_drawdown_pct),
             "drawdown_limit_reached": drawdown_pct >= self.settings.max_drawdown_pct,
-            "execution_mode": "PAPER_ONLY", "live_orders": 0,
+            "execution_mode": "PAPER_ONLY",
+            "live_orders": 0,
         }
 
     def account(self) -> dict[str, Any]:
@@ -96,26 +125,73 @@ class PaperPortfolio:
             row = conn.execute("SELECT * FROM paper_positions WHERE position_id=?", (position_id,)).fetchone()
         return dict(row) if row else None
 
-    def open_from_signal(self, *, symbol: str, exchange: str, side: str, entry_price: float,
-                         atr_abs: float, slippage_bps: float | None = None) -> dict[str, Any]:
+    def open_from_signal(
+        self, *, symbol: str, exchange: str, side: str, entry_price: float,
+        atr_abs: float, slippage_bps: float | None = None,
+        instrument_spec: InstrumentSpec | None = None,
+        maintenance_tiers: Iterable[MaintenanceTier] | None = None,
+        funding_last_time_ms: int | None = None,
+    ) -> dict[str, Any]:
         if side not in {"LONG", "SHORT"}:
             raise RiskRejected("invalid side; expected LONG or SHORT")
         if not math.isfinite(entry_price) or entry_price <= 0:
             raise RiskRejected("entry price must be positive and finite")
         if not math.isfinite(atr_abs) or atr_abs <= 0:
             raise RiskRejected("ATR must be positive and finite")
+        if self.settings.require_verified_derivative_tiers and (instrument_spec is None or not maintenance_tiers):
+            raise RiskRejected("verified exchange instrument filters and maintenance tiers are required")
+        if (instrument_spec is None) != (maintenance_tiers is None):
+            raise RiskRejected("instrument specification and maintenance tiers must be supplied together")
         requested_slippage = self.settings.paper_slippage_bps if slippage_bps is None else slippage_bps
         if not math.isfinite(requested_slippage) or not 0 <= requested_slippage <= 500:
             raise RiskRejected("slippage must be finite and between 0 and 500 bps")
-        slip = requested_slippage / 10_000
-        # Apply adverse fill slippage at entry.
-        fill = entry_price * (1 + slip if side == "LONG" else 1 - slip)
-        stop_distance = 1.5 * atr_abs
-        stop = fill - stop_distance if side == "LONG" else fill + stop_distance
-        target = fill + 2.0 * stop_distance if side == "LONG" else fill - 2.0 * stop_distance
-        fee_rate = self.settings.paper_fee_bps / 10_000
-        timestamp = now_utc()
+        slip = Decimal(str(requested_slippage)) / Decimal("10000")
+        fee_rate = Decimal(str(self.settings.paper_fee_bps)) / Decimal("10000")
         position_id = str(uuid.uuid4())
+        timestamp = now_utc()
+
+        try:
+            if instrument_spec is not None:
+                spec = instrument_spec
+                tiers = list(maintenance_tiers or [])
+                if spec.canonical_symbol != symbol or spec.exchange != exchange:
+                    raise RiskRejected("exchange contract specification does not match candidate identity")
+                if not spec.source or spec.source.startswith("TEST"):
+                    raise RiskRejected("test-only or unverified instrument specification cannot open paper positions")
+                now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+                if now_ms - spec.source_timestamp_ms > 86_400_000 or spec.source_timestamp_ms - now_ms > 60_000:
+                    raise RiskRejected("exchange instrument specification is stale")
+                if not tiers:
+                    raise RiskRejected("exchange maintenance tier schedule is empty")
+                for tier in tiers:
+                    if tier.exchange != exchange or tier.exchange_symbol != spec.exchange_symbol:
+                        raise RiskRejected("maintenance tiers do not match the instrument")
+                    if not tier.source or tier.source.startswith("TEST"):
+                        raise RiskRejected("test-only or unverified maintenance tier cannot open paper positions")
+                tick = D(spec.price_tick, "price_tick")
+                multiplier = D(spec.base_units_per_contract, "base_units_per_contract")
+                raw_fill = D(entry_price, "entry_price") * (Decimal("1") + slip if side == "LONG" else Decimal("1") - slip)
+                fill = round_price(raw_fill, tick, direction="up" if side == "LONG" else "down")
+                stop_distance = D(atr_abs, "atr_abs") * Decimal("1.5")
+                raw_stop = fill - stop_distance if side == "LONG" else fill + stop_distance
+                raw_target = fill + stop_distance * Decimal("2") if side == "LONG" else fill - stop_distance * Decimal("2")
+                stop = round_price(raw_stop, tick, direction="down" if side == "LONG" else "up")
+                target = round_price(raw_target, tick, direction="down" if side == "LONG" else "up")
+            else:
+                # Local development compatibility only. Production auth startup rejects this mode.
+                raw_fill = Decimal(str(entry_price)) * (Decimal("1") + slip if side == "LONG" else Decimal("1") - slip)
+                fill = raw_fill
+                multiplier = Decimal("1")
+                stop_distance = D(atr_abs, "atr_abs") * Decimal("1.5")
+                stop = fill - stop_distance if side == "LONG" else fill + stop_distance
+                target = fill + stop_distance * Decimal("2") if side == "LONG" else fill - stop_distance * Decimal("2")
+                tick = Decimal("0.000001")
+                spec = None
+                tiers = []
+        except (DerivativeAccountingError, ValueError) as exc:
+            if isinstance(exc, RiskRejected):
+                raise
+            raise RiskRejected(str(exc)) from exc
 
         with self.db.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -134,47 +210,163 @@ class PaperPortfolio:
             if len(open_rows) >= self.settings.max_open_positions:
                 raise RiskRejected("maximum open paper positions reached")
 
-            risk_budget = equity * self.settings.max_risk_per_trade_pct / 100
-            round_trip_cost_per_unit = fill * (2 * fee_rate + 2 * slip)
-            risk_per_unit = stop_distance + round_trip_cost_per_unit
-            qty_by_risk = risk_budget / risk_per_unit
-            max_notional = equity * self.settings.max_position_size_pct / 100
-            qty_by_size = max_notional / fill
-            quantity = min(qty_by_risk, qty_by_size)
-            if not math.isfinite(quantity) or quantity <= 0:
-                raise RiskRejected("calculated position quantity is invalid")
-            notional = quantity * fill
-            margin_used = notional / self.settings.paper_max_leverage
-            entry_fee = notional * fee_rate
-            estimated_stop_exit_fee = quantity * stop * fee_rate
-            estimated_adverse_slippage = quantity * (fill + stop) * slip
-            proposed_risk = (quantity * stop_distance + entry_fee +
-                             estimated_stop_exit_fee + estimated_adverse_slippage)
-            max_portfolio_risk = initial * self.settings.max_portfolio_risk_pct / 100
-            if snapshot["open_risk_usdt"] + proposed_risk > max_portfolio_risk:
+            risk_budget = D(equity * self.settings.max_risk_per_trade_pct / 100, "risk_budget")
+            max_notional = D(equity * self.settings.max_position_size_pct / 100, "max_notional")
+            round_trip_cost_per_contract = fill * multiplier * (Decimal("2") * fee_rate + Decimal("2") * slip)
+            risk_per_contract = stop_distance * multiplier + round_trip_cost_per_contract
+            if risk_per_contract <= 0:
+                raise RiskRejected("calculated per-contract risk is not positive")
+            qty_by_risk = risk_budget / risk_per_contract
+            qty_by_size = max_notional / (fill * multiplier)
+            raw_qty = min(qty_by_risk, qty_by_size)
+            if spec is not None:
+                quantity = floor_to_step(raw_qty, D(spec.quantity_step, "quantity_step"))
+                if quantity < D(spec.minimum_quantity, "minimum_quantity"):
+                    raise RiskRejected("risk-sized contract quantity is below exchange minimum")
+                if spec.maximum_quantity is not None and quantity > D(spec.maximum_quantity, "maximum_quantity"):
+                    raise RiskRejected("risk-sized contract quantity exceeds exchange maximum")
+                notional_decimal = contract_notional(spec, quantity, fill)
+                if notional_decimal < D(spec.minimum_notional, "minimum_notional"):
+                    raise RiskRejected("risk-sized position is below exchange minimum notional")
+                tier = tier_for_notional(tiers, notional_decimal, quantity)
+                leverage = min(
+                    Decimal(str(self.settings.paper_max_leverage)),
+                    D(tier.maximum_leverage, "maximum_leverage"),
+                    D(spec.maximum_leverage or tier.maximum_leverage, "instrument maximum leverage"),
+                )
+                if leverage < 1:
+                    raise RiskRejected("verified leverage ceiling is below 1x")
+                isolated = build_isolated_position(
+                    spec=spec, tiers=tiers, side=side, contracts=quantity,
+                    entry_price=fill, leverage=leverage, fee_rate=fee_rate,
+                )
+                margin_used = isolated.initial_margin
+                liquidation = isolated.liquidation_price
+                maintenance_rate = isolated.maintenance_rate
+                maintenance_deduction = isolated.maintenance_deduction
+                instrument_source = spec.source
+                tier_source = tier.source
+                contract_step = D(spec.quantity_step, "quantity_step")
+                price_tick = tick
+                notional = notional_decimal
+                entry_fee = isolated.entry_fee
+            else:
+                quantity = raw_qty
+                notional = quantity * fill
+                leverage = Decimal(str(self.settings.paper_max_leverage))
+                margin_used = notional / leverage
+                liquidation = None
+                maintenance_rate = None
+                maintenance_deduction = Decimal("0")
+                instrument_source = "LOCAL_DEVELOPMENT_UNVERIFIED"
+                tier_source = "LOCAL_DEVELOPMENT_UNVERIFIED"
+                contract_step = Decimal("0.000001")
+                price_tick = tick
+                entry_fee = notional * fee_rate
+
+            estimated_stop_exit_fee = quantity * multiplier * stop * fee_rate
+            estimated_adverse_slippage = quantity * multiplier * (fill + stop) * slip
+            proposed_risk = (quantity * multiplier * stop_distance + entry_fee
+                             + estimated_stop_exit_fee + estimated_adverse_slippage)
+            max_portfolio_risk = D(initial * self.settings.max_portfolio_risk_pct / 100, "max_portfolio_risk")
+            if snapshot["open_risk_usdt"] + float(proposed_risk) > float(max_portfolio_risk):
                 raise RiskRejected("portfolio stop-risk limit would be exceeded")
-            if notional <= 0 or notional > max_notional + 1e-8:
+            if notional <= 0 or notional > max_notional + Decimal("0.00000001"):
                 raise RiskRejected("position size exceeds configured notional limit")
-            if margin_used > snapshot["available_equity"]:
+            if margin_used > D(snapshot["available_equity"], "available_equity"):
                 raise RiskRejected("insufficient unreserved paper equity")
             if stop <= 0 or target <= 0:
                 raise RiskRejected("derived stop or target is invalid")
 
             conn.execute("""INSERT INTO paper_positions
                 (position_id,symbol,exchange_name,side,quantity,entry_price,mark_price,stop_price,target_price,
-                 notional,margin_used,entry_fee,opened_at,updated_at,status)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'OPEN')""",
-                (position_id, symbol, exchange, side, quantity, fill, fill, stop, target,
-                 notional, margin_used, entry_fee, timestamp, timestamp))
-            conn.execute("UPDATE paper_accounts SET realized_pnl=realized_pnl-?,updated_at=? WHERE id=1", (entry_fee, timestamp))
+                 notional,margin_used,entry_fee,opened_at,updated_at,status,
+                 contract_multiplier,contract_step,price_tick,leverage,maintenance_rate,
+                 maintenance_deduction,liquidation_price,instrument_source,tier_source,
+                 funding_paid,funding_last_time_ms)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'OPEN',?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (position_id, symbol, exchange, side, float(quantity), float(fill), float(fill),
+                 float(stop), float(target), float(notional), float(margin_used), float(entry_fee),
+                 timestamp, timestamp, str(multiplier), str(contract_step), str(price_tick),
+                 str(leverage), str(maintenance_rate) if maintenance_rate is not None else None,
+                 str(maintenance_deduction), str(liquidation) if liquidation is not None else None,
+                 instrument_source, tier_source, "0", funding_last_time_ms))
+            conn.execute("UPDATE paper_accounts SET realized_pnl=realized_pnl-?,updated_at=? WHERE id=1",
+                         (float(entry_fee), timestamp))
             conn.execute("INSERT INTO paper_ledger(occurred_at,position_id,event_type,realized_delta,fee,detail_json) VALUES(?,?,?,?,?,?)",
-                         (timestamp, position_id, "PAPER_OPEN", -entry_fee, entry_fee,
-                          json.dumps({"symbol": symbol, "side": side, "entry": fill, "quantity": quantity,
-                                      "stop": stop, "target": target, "notional": notional}, separators=(",", ":"))))
+                         (timestamp, position_id, "PAPER_OPEN", -float(entry_fee), float(entry_fee),
+                          json.dumps({
+                              "symbol": symbol, "exchange": exchange, "side": side,
+                              "entry": str(fill), "quantity_contracts": str(quantity),
+                              "base_units_per_contract": str(multiplier),
+                              "notional": str(notional), "leverage": str(leverage),
+                              "stop": str(stop), "target": str(target),
+                              "liquidation_price": str(liquidation) if liquidation is not None else None,
+                              "instrument_source": instrument_source, "tier_source": tier_source,
+                          }, separators=(",", ":"))))
             conn.commit()
         position = self.get_position(position_id)
-        return {"position": position, "account": self.account(), "risk_budget_usdt": risk_budget,
-                "estimated_stop_risk_usdt": proposed_risk}
+        return {"position": position, "account": self.account(),
+                "risk_budget_usdt": float(risk_budget),
+                "estimated_stop_risk_usdt": float(proposed_risk)}
+
+    def apply_funding_event(self, position_id: str, event: FundingEvent) -> dict[str, Any]:
+        position = self.get_position(position_id)
+        if not position or position["status"] != "OPEN":
+            raise RiskRejected("funding event requires an open paper position")
+        if event.exchange != position["exchange_name"] or event.exchange_symbol != position["exchange_symbol"]:
+            raise RiskRejected("funding event instrument does not match open position")
+        if event.mark_price is None:
+            raise RiskRejected("funding mark at settlement timestamp is missing; cashflow not posted")
+        if event.funding_time_ms <= 0:
+            raise RiskRejected("funding timestamp is invalid")
+        if position.get("funding_last_time_ms") is not None and event.funding_time_ms <= int(position["funding_last_time_ms"]):
+            return {"status": "DUPLICATE_OR_OLD", "cashflow": 0.0}
+        try:
+            spec = InstrumentSpec(
+                exchange=position["exchange_name"], exchange_symbol=position["exchange_symbol"],
+                canonical_symbol=position["symbol"], contract_type="linear", settle_currency="USDT",
+                base_units_per_contract=D(position["contract_multiplier"], "contract_multiplier"),
+                price_tick=D(position["price_tick"], "price_tick"),
+                quantity_step=D(position["contract_step"], "contract_step"),
+                minimum_quantity=D(position["contract_step"], "contract_step"),
+                minimum_notional=Decimal("0"), maximum_quantity=None, maximum_leverage=None,
+                funding_interval_minutes=None, source_timestamp_ms=max(1, event.funding_time_ms),
+                source="PERSISTED_OPEN_POSITION_SPEC",
+            )
+            cashflow = funding_cashflow(
+                side=position["side"], spec=spec, contracts=D(position["quantity"], "quantity"),
+                mark_price=D(event.mark_price, "funding_mark"), funding_rate=D(event.funding_rate, "funding_rate"),
+            )
+        except (DerivativeAccountingError, ValueError) as exc:
+            raise RiskRejected(str(exc)) from exc
+        timestamp = now_utc()
+        with self.db.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    "INSERT INTO paper_funding_events(position_id,funding_time_ms,funding_rate,mark_price,cashflow,source,recorded_at) VALUES(?,?,?,?,?,?,?)",
+                    (position_id, event.funding_time_ms, str(event.funding_rate), str(event.mark_price),
+                     str(cashflow), event.source, timestamp),
+                )
+            except Exception as exc:
+                if "UNIQUE" in str(exc).upper():
+                    conn.rollback()
+                    return {"status": "DUPLICATE_OR_OLD", "cashflow": 0.0}
+                raise
+            conn.execute("UPDATE paper_positions SET funding_paid=?,funding_last_time_ms=?,updated_at=? WHERE position_id=? AND status='OPEN'",
+                         (str(D(position["funding_paid"] or "0", "funding_paid") + cashflow),
+                          event.funding_time_ms, timestamp, position_id))
+            conn.execute("UPDATE paper_accounts SET realized_pnl=realized_pnl+?,updated_at=? WHERE id=1",
+                         (float(cashflow), timestamp))
+            conn.execute("INSERT INTO paper_ledger(occurred_at,position_id,event_type,realized_delta,fee,detail_json) VALUES(?,?,?,?,?,?)",
+                         (timestamp, position_id, "FUNDING_SETTLEMENT", float(cashflow), 0.0,
+                          json.dumps({"funding_time_ms": event.funding_time_ms, "funding_rate": str(event.funding_rate),
+                                      "mark_price": str(event.mark_price), "source": event.source,
+                                      "cashflow": str(cashflow)}, separators=(",", ":"))))
+            conn.commit()
+        return {"status": "FUNDING_POSTED", "cashflow": float(cashflow),
+                "position": self.get_position(position_id), "account": self.account()}
 
     def mark_or_close(self, position_id: str, market_price: float, *, bid: float | None = None,
                       ask: float | None = None) -> dict[str, Any]:
@@ -190,8 +382,14 @@ class PaperPortfolio:
             raise RiskRejected("open paper position not found")
         side = position["side"]
         executable = (bid if bid and bid > 0 else market_price) if side == "LONG" else (ask if ask and ask > 0 else market_price)
+        liq = float(position["liquidation_price"]) if position.get("liquidation_price") else None
+        liquidation_hit = liq is not None and (
+            executable <= liq if side == "LONG" else executable >= liq
+        )
         stop_hit = executable <= position["stop_price"] if side == "LONG" else executable >= position["stop_price"]
         target_hit = executable >= position["target_price"] if side == "LONG" else executable <= position["target_price"]
+        if liquidation_hit:
+            return self.close_position(position_id, executable, reason="LIQUIDATION_TRIGGERED")
         if stop_hit or target_hit:
             reason = "STOP_TRIGGERED" if stop_hit else "TARGET_TRIGGERED"
             return self.close_position(position_id, executable, reason=reason)
@@ -213,9 +411,10 @@ class PaperPortfolio:
             if not row:
                 raise RiskRejected("open paper position not found")
             side = row["side"]
+            multiplier = float(row["contract_multiplier"] or 1)
             exit_fill = exit_reference * (1 - slip if side == "LONG" else 1 + slip)
-            gross = _direction(side) * (exit_fill - row["entry_price"]) * row["quantity"]
-            exit_fee = exit_fill * row["quantity"] * fee_rate
+            gross = _direction(side) * (exit_fill - row["entry_price"]) * row["quantity"] * multiplier
+            exit_fee = exit_fill * row["quantity"] * multiplier * fee_rate
             net = gross - exit_fee
             conn.execute("""UPDATE paper_positions SET mark_price=?,exit_price=?,gross_pnl=?,exit_fee=?,net_pnl=?,
                          closed_at=?,updated_at=?,status='CLOSED' WHERE position_id=?""",
@@ -223,6 +422,7 @@ class PaperPortfolio:
             conn.execute("UPDATE paper_accounts SET realized_pnl=realized_pnl+?,updated_at=? WHERE id=1", (net, timestamp))
             conn.execute("INSERT INTO paper_ledger(occurred_at,position_id,event_type,realized_delta,fee,detail_json) VALUES(?,?,?,?,?,?)",
                          (timestamp, position_id, reason, net, exit_fee,
-                          json.dumps({"exit": exit_fill, "gross_pnl": gross, "net_pnl": net}, separators=(",", ":"))))
+                          json.dumps({"exit": exit_fill, "gross_pnl": gross, "net_pnl": net,
+                                      "contract_multiplier": multiplier, "reason": reason}, separators=(",", ":"))))
             conn.commit()
         return {"status": "CLOSED", "reason": reason, "position": self.get_position(position_id), "account": self.account()}
