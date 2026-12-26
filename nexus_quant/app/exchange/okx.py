@@ -121,6 +121,47 @@ class OKXSwapPublic(PublicExchange):
                 raise ExchangeError("OKX_LINEAR_SWAP: historical candles contain duplicate/gapped intervals")
         return result
 
+    async def historical_mark_candles(self, market: Market, timeframe: str, *,
+                                      start_ms: int, end_ms: int) -> list[Candle]:
+        mapping = {"4h": "4H", "1h": "1H", "30m": "30m"}
+        if timeframe not in mapping or start_ms <= 0 or end_ms <= start_ms:
+            raise ExchangeError("OKX_LINEAR_SWAP: invalid historical mark candle range")
+        interval = self.supported_timeframes[timeframe]
+        cursor_after=end_ms+1
+        by_open: dict[int,Candle]={}
+        for _ in range(1000):
+            if cursor_after <= start_ms:
+                break
+            payload=await self._get("api/v5/market/history-mark-price-candles",{
+                "instId":market.exchange_symbol,"bar":mapping[timeframe],
+                "after":str(cursor_after),"limit":"100"
+            })
+            raw=payload.get("data",[])
+            if not raw:
+                break
+            opens=[]
+            for item in raw:
+                try:
+                    open_ms=int(item[0]); close_ms=open_ms+interval-1; opens.append(open_ms)
+                    if start_ms<=open_ms<=end_ms-interval and close_ms<int(time.time()*1000) and str(item[5])=="1":
+                        by_open[open_ms]=Candle(open_ms,close_ms,float(item[1]),float(item[2]),
+                            float(item[3]),float(item[4]),0.0,None,True)
+                except (IndexError,TypeError,ValueError) as exc:
+                    raise ExchangeError("OKX_LINEAR_SWAP: malformed historical mark candle") from exc
+            oldest=min(opens); next_after=oldest-1
+            if next_after>=cursor_after or len(raw)<100:
+                break
+            cursor_after=next_after
+        else:
+            raise ExchangeError("OKX_LINEAR_SWAP: mark-price pagination limit exceeded")
+        result=[by_open[key] for key in sorted(by_open)]
+        for left,right in zip(result,result[1:]):
+            if right.open_time_ms-left.open_time_ms != interval:
+                raise ExchangeError("OKX_LINEAR_SWAP: historical mark series contains a gap")
+        if not result:
+            raise ExchangeError("OKX_LINEAR_SWAP: historical mark range returned no candles")
+        return result
+
     async def _instrument_row(self, market: Market) -> dict[str, Any]:
         payload = await self._get("api/v5/public/instruments", {"instType": "SWAP"})
         item = next((x for x in payload.get("data", []) if x.get("instId") == market.exchange_symbol), None)
