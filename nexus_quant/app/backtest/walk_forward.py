@@ -257,6 +257,38 @@ def _simulate_fold(dataset: HistoricalDataset, *, test_start_ms: int, test_end_m
             daily_lockout = True
         if peak > 0 and (peak - marked_equity) / peak * 100 >= float(config.max_drawdown_pct):
             drawdown_lockout = True
+
+        # The risk circuit-breakers flatten the open isolated position at the
+        # adverse mark extreme; they are not merely "no-new-entry" flags.
+        if position is not None and (daily_lockout or drawdown_lockout):
+            side = position["side"]
+            adverse_reference = Decimal(str(mark.low if side == "LONG" else mark.high))
+            exit_fill = adverse_reference * (
+                Decimal("1") - slip_rate if side == "LONG" else Decimal("1") + slip_rate
+            )
+            exit_fill = round_price(
+                exit_fill, instrument.price_tick,
+                direction="down" if side == "LONG" else "up",
+            )
+            direction = Decimal("1") if side == "LONG" else Decimal("-1")
+            gross = direction * (exit_fill - position["entry_price"]) * position["quantity"] * instrument.base_units_per_contract
+            exit_fee = exit_fill * position["quantity"] * instrument.base_units_per_contract * fee_rate
+            net = gross - exit_fee - position["entry_fee"] + position["funding"]
+            equity += float(gross - exit_fee)
+            position["fees"] += exit_fee
+            trades.append({
+                "position_id": position["position_id"], "side": side,
+                "entry_time_ms": position["entry_time_ms"], "exit_time_ms": next_bar.close_time_ms,
+                "entry_price": float(position["entry_price"]), "exit_price": float(exit_fill),
+                "contracts": float(position["quantity"]),
+                "base_units_per_contract": float(instrument.base_units_per_contract),
+                "notional_usdt": float(position["notional"]),
+                "reason": "MAX_DRAWDOWN_BREACH" if drawdown_lockout else "MAX_DAILY_LOSS_BREACH",
+                "gross_pnl": float(gross), "funding_cashflow": float(position["funding"]),
+                "fees": float(position["fees"] + exit_fee), "net_pnl": float(net),
+            })
+            position = None
+            marked_equity = equity
         curve.append({"time_ms": next_bar.close_time_ms, "equity": marked_equity,
                       "daily_lockout": daily_lockout, "drawdown_lockout": drawdown_lockout})
 
