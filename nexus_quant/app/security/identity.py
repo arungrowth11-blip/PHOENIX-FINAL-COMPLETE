@@ -10,7 +10,11 @@ ROLES={"viewer":10,"operator":20,"admin":30,"owner":40}
 EMAIL_RE=re.compile(r"^[^\\s@]{1,64}@[^\\s@]{1,190}$")
 def _now(): return datetime.now(timezone.utc)
 def _ts(v): return v.isoformat(timespec="seconds")
-def _hash(v): return hashlib.sha256(v.encode()).hexdigest()
+def _hash(v, pepper=""):
+    if pepper:
+        import hmac
+        return hmac.new(pepper.encode(), v.encode(), hashlib.sha256).hexdigest()
+    return hashlib.sha256(v.encode()).hexdigest()
 def _email(v):
     v=v.strip().lower()
     if len(v)>254 or not EMAIL_RE.fullmatch(v): raise ValueError("A valid email address is required")
@@ -32,10 +36,10 @@ class AuthorizationError(RuntimeError): pass
 
 class IdentityStore:
     """Opaque server-side sessions; tenant data is isolated in UUID-named SQLite files."""
-    def __init__(self,path:Path,tenant_data_dir:Path,session_ttl_hours:int=12):
+    def __init__(self,path:Path,tenant_data_dir:Path,session_ttl_hours:int=12,pepper:str=""):
         self.path=Path(path); self.tenant_data_dir=Path(tenant_data_dir)
         self.path.parent.mkdir(parents=True,exist_ok=True); self.tenant_data_dir.mkdir(parents=True,exist_ok=True)
-        self.session_ttl=timedelta(hours=max(1,min(session_ttl_hours,72)))
+        self.session_ttl=timedelta(hours=max(1,min(session_ttl_hours,72))); self.pepper=pepper
         self.hasher=PasswordHasher(time_cost=3,memory_cost=65536,parallelism=2,hash_len=32,salt_len=16)
         self.dummy_hash=self.hasher.hash("NEXUS invalid-user timing padding password")
         self._init()
@@ -98,11 +102,11 @@ class IdentityStore:
         if not row or now-datetime.fromisoformat(row["window_started_at"])>timedelta(minutes=15): n,start=1,now
         else: n,start=int(row["failures"])+1,datetime.fromisoformat(row["window_started_at"])
         block=_ts(now+timedelta(minutes=15)) if n>=8 else None
-        c.execute("INSERT INTO login_attempts VALUES(?,?,?,?) ON CONFLICT(attempt_key) DO UPDATE SET failures=excluded.failures,window_started_at=excluded.window_started_at,blocked_until=excluded.blocked_until",(_hash(key),n,_ts(start),block))
+        c.execute("INSERT INTO login_attempts VALUES(?,?,?,?) ON CONFLICT(attempt_key) DO UPDATE SET failures=excluded.failures,window_started_at=excluded.window_started_at,blocked_until=excluded.blocked_until",(_hash(key,self.pepper),n,_ts(start),block))
     def login(self,email,password,remote_ip=None):
         email=_email(email); now=_now(); key=email+"|"+(remote_ip or "unknown")[:64]
         with self.connect() as c:
-            attempt=c.execute("SELECT blocked_until FROM login_attempts WHERE attempt_key=?",(_hash(key),)).fetchone()
+            attempt=c.execute("SELECT blocked_until FROM login_attempts WHERE attempt_key=?",(_hash(key,self.pepper),)).fetchone()
             if attempt and attempt["blocked_until"] and datetime.fromisoformat(attempt["blocked_until"])>now: raise AccountLocked("Login temporarily locked")
             row=c.execute("SELECT u.*,t.status AS tenant_status FROM users u JOIN tenants t ON t.tenant_id=u.tenant_id WHERE u.email=?",(email,)).fetchone()
             encoded=row["password_hash"] if row else self.dummy_hash; valid=False
@@ -111,10 +115,10 @@ class IdentityStore:
             if not row or not valid or not row["active"] or row["tenant_status"]!="ACTIVE":
                 self._fail(c,key,now); self._audit(c,"LOGIN_REJECTED",ip=remote_ip,detail={"account_known":bool(row)})
                 raise AuthenticationError("Invalid email or password")
-            c.execute("DELETE FROM login_attempts WHERE attempt_key=?",(_hash(key),))
+            c.execute("DELETE FROM login_attempts WHERE attempt_key=?",(_hash(key,self.pepper),))
             if self.hasher.check_needs_rehash(encoded): c.execute("UPDATE users SET password_hash=?,updated_at=? WHERE user_id=?",(self.hasher.hash(password),_ts(now),row["user_id"]))
             session,secrets_csrf=secrets.token_urlsafe(48),secrets.token_urlsafe(32)
-            c.execute("INSERT INTO sessions VALUES(?,?,?,?,?,?,?,0)",(_hash(session),row["user_id"],row["tenant_id"],_hash(secrets_csrf),_ts(now),_ts(now+self.session_ttl),_ts(now)))
+            c.execute("INSERT INTO sessions VALUES(?,?,?,?,?,?,?,0)",(_hash(session,self.pepper),row["user_id"],row["tenant_id"],_hash(secrets_csrf,self.pepper),_ts(now),_ts(now+self.session_ttl),_ts(now)))
             self._audit(c,"LOGIN_SUCCEEDED",row["tenant_id"],row["user_id"],remote_ip)
             principal=Principal(row["user_id"],row["tenant_id"],row["email"],row["role"])
         return principal,session,secrets_csrf
@@ -122,11 +126,11 @@ class IdentityStore:
         if not token or len(token)>256: raise AuthenticationError("Authentication required")
         now=_now()
         with self.connect() as c:
-            row=c.execute("SELECT s.session_hash,s.csrf_hash,s.expires_at,s.revoked,u.user_id,u.tenant_id,u.email,u.role,u.active,t.status tenant_status FROM sessions s JOIN users u ON u.user_id=s.user_id JOIN tenants t ON t.tenant_id=s.tenant_id WHERE s.session_hash=?",(_hash(token),)).fetchone()
+            row=c.execute("SELECT s.session_hash,s.csrf_hash,s.expires_at,s.revoked,u.user_id,u.tenant_id,u.email,u.role,u.active,t.status tenant_status FROM sessions s JOIN users u ON u.user_id=s.user_id JOIN tenants t ON t.tenant_id=s.tenant_id WHERE s.session_hash=?",(_hash(token,self.pepper),)).fetchone()
             if not row or row["revoked"] or not row["active"] or row["tenant_status"]!="ACTIVE": raise AuthenticationError("Session invalid or revoked")
             if datetime.fromisoformat(row["expires_at"])<=now:
                 c.execute("DELETE FROM sessions WHERE session_hash=?",(row["session_hash"],)); raise AuthenticationError("Session expired")
-            if require_csrf and (not csrf_token or not secrets.compare_digest(_hash(csrf_token),row["csrf_hash"])): raise AuthorizationError("CSRF token missing or invalid")
+            if require_csrf and (not csrf_token or not secrets.compare_digest(_hash(csrf_token,self.pepper),row["csrf_hash"])): raise AuthorizationError("CSRF token missing or invalid")
             c.execute("UPDATE sessions SET last_seen_at=? WHERE session_hash=?",(_ts(now),row["session_hash"]))
             return Principal(row["user_id"],row["tenant_id"],row["email"],row["role"])
     def revoke_session(self,token):
