@@ -214,9 +214,31 @@ class BinanceFuturesPublic(PublicExchange):
     async def funding_history(self, market: Market, *, start_ms: int, end_ms: int) -> list[FundingEvent]:
         if start_ms <= 0 or end_ms < start_ms:
             raise ExchangeError("BINANCE_USDM: invalid funding history range")
-        payload = await self._get("fapi/v1/fundingRate", {
-            "symbol": market.exchange_symbol, "startTime": start_ms, "endTime": end_ms, "limit": 1000
-        })
-        return [FundingEvent(self.name, market.exchange_symbol, int(row["fundingTime"]),
-                             Decimal(str(row["fundingRate"])), None,
-                             "BINANCE_FAPI_FUNDING_RATE_HISTORY_NO_MARK") for row in payload]
+        cursor = start_ms
+        events: dict[int, FundingEvent] = {}
+        for _ in range(100):
+            if cursor > end_ms:
+                break
+            payload = await self._get("fapi/v1/fundingRate", {
+                "symbol": market.exchange_symbol, "startTime": cursor,
+                "endTime": end_ms, "limit": 1000
+            })
+            if not payload:
+                break
+            timestamps = []
+            for row in payload:
+                ts = int(row["fundingTime"])
+                timestamps.append(ts)
+                if start_ms <= ts <= end_ms:
+                    mark = Decimal(str(row["markPrice"])) if row.get("markPrice") not in (None, "") else None
+                    events[ts] = FundingEvent(
+                        self.name, market.exchange_symbol, ts, Decimal(str(row["fundingRate"])),
+                        mark, "BINANCE_FAPI_FUNDING_RATE_HISTORY_WITH_ASSOCIATED_MARK"
+                    )
+            next_cursor = max(timestamps) + 1
+            if next_cursor <= cursor or len(payload) < 1000:
+                break
+            cursor = next_cursor
+        else:
+            raise ExchangeError("BINANCE_USDM: funding history pagination limit exceeded")
+        return [events[key] for key in sorted(events)]
