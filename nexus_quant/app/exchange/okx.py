@@ -44,10 +44,16 @@ class OKXSwapPublic(PublicExchange):
                 quote_volume = float(ticker.get("volCcyQuote24h") or 0)
                 if quote_volume <= 0:
                     quote_volume = float(ticker.get("volCcy24h") or 0) * last
-                market = Market(self.name, f"{base}USDT", inst_id, base, "USDT", quote_volume, last,
-                                float(ticker["bidPx"]) if float(ticker.get("bidPx", 0) or 0) > 0 else None,
-                                float(ticker["askPx"]) if float(ticker.get("askPx", 0) or 0) > 0 else None,
-                                int(ticker.get("ts") or 0) or None)
+                bid_raw = str(ticker["bidPx"])
+                ask_raw = str(ticker["askPx"])
+                bid_value = float(bid_raw) if float(bid_raw) > 0 else None
+                ask_value = float(ask_raw) if float(ask_raw) > 0 else None
+                market = Market(
+                    self.name, f"{base}USDT", inst_id, base, "USDT", quote_volume, last,
+                    bid_value, ask_value, int(ticker.get("ts") or 0) or None,
+                    str(ticker["last"]), bid_raw if bid_value is not None else None,
+                    ask_raw if ask_value is not None else None,
+                )
                 markets.append(validate_market(market))
             except (KeyError, TypeError, ValueError):
                 continue
