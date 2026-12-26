@@ -118,6 +118,11 @@ class PublicExchange(ABC):
     async def mark_price_at(self, market: Market, timestamp_ms: int) -> Decimal:
         raise ExchangeError(f"{self.name}: historical mark price at funding time is unavailable")
 
+    async def historical_candles(self, market: Market, timeframe: str, *,
+                                 start_ms: int, end_ms: int) -> list[Candle]:
+        raise ExchangeError(f"{self.name}: historical candle range is not implemented")
+
+
     @staticmethod
     def validate_series(rows: list[Candle], timeframe: str, now_ms: int, min_bars: int = 55) -> list[Candle]:
         try:
