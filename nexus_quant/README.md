@@ -3,7 +3,7 @@
 This directory contains the versioned NEXUS QUANT source distribution and its checksum. The application is isolated from the legacy PHOENIX implementation; the PHOENIX source backup and the existing PHOENIX research PR are not modified by this branch.
 
 ## Source
-- `NEXUS_QUANT_SOURCE_0.2.1.zip` — complete Python source, dashboard assets, documentation, tests, and workflows.
+- `NEXUS_QUANT_SOURCE_0.2.1.tar.gz` — complete Python source, dashboard assets, documentation, tests, and workflows.
 - `SHA256SUMS.txt` — integrity checksum for the archive.
 
 The source archive deliberately excludes local SQLite runtime state, Python bytecode, and pytest cache. Its project root is `nexus_quant/`.
