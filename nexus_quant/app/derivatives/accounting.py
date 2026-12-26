@@ -77,11 +77,15 @@ def contracts_for_notional(spec: InstrumentSpec, notional: Decimal, price: Decim
     return result
 
 
-def tier_for_notional(tiers: Iterable[MaintenanceTier], notional: Decimal) -> MaintenanceTier:
+def tier_for_notional(tiers: Iterable[MaintenanceTier], notional: Decimal,
+                      contracts: Decimal | None = None) -> MaintenanceTier:
     target = D(notional, "notional")
     ordered = sorted(tiers, key=lambda item: item.maximum_notional)
+    has_contract_limits = all(item.maximum_contracts is not None for item in ordered)
     for tier in ordered:
-        if target <= D(tier.maximum_notional, "maximum_notional"):
+        boundary = D(tier.maximum_contracts, "maximum_contracts") if has_contract_limits else D(tier.maximum_notional, "maximum_notional")
+        value = D(contracts, "contracts") if has_contract_limits and contracts is not None else target
+        if value <= boundary:
             return tier
     raise DerivativeAccountingError("position exceeds the highest verified maintenance-margin tier")
 
@@ -158,7 +162,7 @@ def build_isolated_position(*, spec: InstrumentSpec, tiers: Iterable[Maintenance
     notional = contract_notional(spec, qty, price)
     if notional < D(spec.minimum_notional, "minimum_notional"):
         raise DerivativeAccountingError("notional is below exchange minimum")
-    tier = tier_for_notional(tiers, notional)
+    tier = tier_for_notional(tiers, notional, qty)
     if lev > min(D(tier.maximum_leverage, "maximum_leverage"),
                  D(spec.maximum_leverage or tier.maximum_leverage, "instrument maximum leverage")):
         raise DerivativeAccountingError("requested leverage exceeds verified exchange tier/instrument limit")
