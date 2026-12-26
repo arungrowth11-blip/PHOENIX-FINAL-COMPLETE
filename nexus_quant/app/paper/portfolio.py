@@ -613,7 +613,21 @@ class PaperPortfolio:
                    WHERE position_id=? AND status='OPEN'""",
                 (_float(marked), str(marked), timestamp, position_id),
             )
-        return {"status": "MARKED", "position": self.get_position(position_id), "account": self.account()}
+        snapshot = self.account()
+        daily_breach = _dec(snapshot["daily_pnl_exact"], "daily_pnl") <= -_dec(
+            snapshot["daily_loss_limit_usdt"], "daily_loss_limit"
+        )
+        if snapshot["drawdown_limit_reached"]:
+            return self.close_position(
+                position_id, _float(marked), reason="MAX_DRAWDOWN_BREACH",
+                exit_reference_exact=str(marked),
+            )
+        if daily_breach:
+            return self.close_position(
+                position_id, _float(marked), reason="MAX_DAILY_LOSS_BREACH",
+                exit_reference_exact=str(marked),
+            )
+        return {"status": "MARKED", "position": self.get_position(position_id), "account": snapshot}
 
     def close_position(
         self, position_id: str, exit_reference: float, *, reason: str = "MANUAL_CLOSE",
