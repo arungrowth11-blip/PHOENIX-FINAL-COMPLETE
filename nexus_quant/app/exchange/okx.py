@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import time
+from decimal import Decimal
 from typing import Any
 
 from app.exchange.base import ExchangeError, PublicExchange
 from app.market_data.models import Candle, Market
 from app.market_data.validation import validate_market
+from app.derivatives.models import FundingEvent, FundingSnapshot, InstrumentSpec, MaintenanceTier
 
 
 class OKXSwapPublic(PublicExchange):
@@ -69,3 +71,78 @@ class OKXSwapPublic(PublicExchange):
                 raise ExchangeError(f"OKX_LINEAR_SWAP: malformed {timeframe} candle")
         rows.sort(key=lambda x: x.open_time_ms)
         return self.validate_series([x for x in rows if x.close_time_ms < now_ms and x.confirmed], timeframe, now_ms)
+
+
+    async def _instrument_row(self, market: Market) -> dict[str, Any]:
+        payload = await self._get("api/v5/public/instruments", {"instType": "SWAP"})
+        item = next((x for x in payload.get("data", []) if x.get("instId") == market.exchange_symbol), None)
+        if not item:
+            raise ExchangeError("OKX_LINEAR_SWAP: requested instrument specification not found")
+        return item
+
+    async def contract_spec(self, market: Market) -> InstrumentSpec:
+        item = await self._instrument_row(market)
+        if item.get("ctType") != "linear" or item.get("settleCcy") != "USDT" or item.get("state") != "live":
+            raise ExchangeError("OKX_LINEAR_SWAP: instrument is not a live linear USDT swap")
+        if item.get("ctValCcy") != market.base:
+            raise ExchangeError("OKX_LINEAR_SWAP: contract value currency is not the canonical base currency")
+        try:
+            ct_val = Decimal(str(item["ctVal"]))
+            lot = Decimal(str(item["lotSz"]))
+            minimum = Decimal(str(item["minSz"]))
+            tick = Decimal(str(item["tickSz"]))
+            max_leverage = Decimal(str(item["lever"])) if item.get("lever") else None
+            minimum_notional = minimum * ct_val * Decimal(str(market.last_price))
+            return InstrumentSpec(
+                self.name, market.exchange_symbol, market.symbol, "linear", "USDT", ct_val,
+                tick, lot, minimum, minimum_notional, None, max_leverage, None,
+                int(time.time()*1000), "OKX_V5_PUBLIC_INSTRUMENTS"
+            )
+        except Exception as exc:
+            raise ExchangeError(f"OKX_LINEAR_SWAP: incomplete linear contract specification: {exc}") from exc
+
+    async def maintenance_tiers(self, market: Market, spec: InstrumentSpec) -> list[MaintenanceTier]:
+        inst_family = "-".join(market.exchange_symbol.split("-")[:2])
+        payload = await self._get("api/v5/public/position-tiers", {
+            "tdMode": "isolated", "instType": "SWAP", "instFamily": inst_family
+        })
+        now = int(time.time()*1000)
+        result = []
+        for row in payload.get("data", []):
+            maximum_contracts = Decimal(str(row["maxSz"]))
+            maximum_notional = maximum_contracts * spec.base_units_per_contract * Decimal(str(market.last_price))
+            result.append(MaintenanceTier(
+                self.name, market.exchange_symbol, str(row["tier"]), maximum_notional,
+                Decimal(str(row["mmr"])), Decimal("0"), Decimal(str(row["maxLever"])),
+                now, "OKX_V5_PUBLIC_POSITION_TIERS", maximum_contracts
+            ))
+        if not result:
+            raise ExchangeError("OKX_LINEAR_SWAP: no public isolated-margin position tiers returned")
+        return result
+
+    async def funding_snapshot(self, market: Market) -> FundingSnapshot:
+        funding, mark = await asyncio.gather(
+            self._get("api/v5/public/funding-rate", {"instId": market.exchange_symbol}),
+            self._get("api/v5/public/mark-price", {"instType": "SWAP", "instId": market.exchange_symbol})
+        )
+        rates = funding.get("data", [])
+        marks = mark.get("data", [])
+        if not rates or not marks:
+            raise ExchangeError("OKX_LINEAR_SWAP: current funding rate or mark price unavailable")
+        rate, price = rates[0], marks[0]
+        return FundingSnapshot(
+            self.name, market.exchange_symbol, Decimal(str(rate["fundingRate"])),
+            int(rate["fundingTime"]), int(rate["nextFundingTime"]) if rate.get("nextFundingTime") else None,
+            Decimal(str(price["markPx"])), int(price["ts"]),
+            "OKX_V5_PUBLIC_FUNDING_RATE_AND_MARK_PRICE"
+        )
+
+    async def funding_history(self, market: Market, *, start_ms: int, end_ms: int) -> list[FundingEvent]:
+        if start_ms <= 0 or end_ms < start_ms:
+            raise ExchangeError("OKX_LINEAR_SWAP: invalid funding history range")
+        payload = await self._get("api/v5/public/funding-history", {
+            "instId": market.exchange_symbol, "before": str(end_ms), "after": str(start_ms), "limit": "100"
+        })
+        return [FundingEvent(self.name, market.exchange_symbol, int(row["fundingTime"]),
+                             Decimal(str(row["fundingRate"])), None,
+                             "OKX_V5_PUBLIC_FUNDING_HISTORY_NO_MARK") for row in payload.get("data", [])]
