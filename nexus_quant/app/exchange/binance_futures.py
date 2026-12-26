@@ -1,10 +1,16 @@
 from __future__ import annotations
 
 import time
+import os
+import hmac
+import hashlib
+from urllib.parse import urlencode
+from decimal import Decimal
 from typing import Any
 
 from app.exchange.base import ExchangeError, PublicExchange
 from app.market_data.models import Candle, Market
+from app.derivatives.models import FundingEvent, FundingSnapshot, InstrumentSpec, MaintenanceTier
 
 
 class BinanceFuturesPublic(PublicExchange):
@@ -65,3 +71,93 @@ class BinanceFuturesPublic(PublicExchange):
                 raise ExchangeError(f"BINANCE_USDM: malformed {timeframe} candle")
         rows.sort(key=lambda x: x.open_time_ms)
         return self.validate_series([x for x in rows if x.close_time_ms < now_ms and x.confirmed], timeframe, now_ms)
+
+
+    async def contract_spec(self, market: Market) -> InstrumentSpec:
+        payload = await self._get("fapi/v1/exchangeInfo")
+        item = next((x for x in payload.get("symbols", []) if x.get("symbol") == market.exchange_symbol), None)
+        if not item or item.get("contractType") != "PERPETUAL" or item.get("marginAsset") != "USDT":
+            raise ExchangeError("BINANCE_USDM: verified linear USDT perpetual instrument not found")
+        filters = {x.get("filterType"): x for x in item.get("filters", [])}
+        price_filter = filters.get("PRICE_FILTER", {})
+        lot = filters.get("MARKET_LOT_SIZE") or filters.get("LOT_SIZE") or {}
+        min_notional_filter = filters.get("MIN_NOTIONAL") or filters.get("NOTIONAL") or {}
+        try:
+            tick = Decimal(price_filter["tickSize"])
+            step = Decimal(lot["stepSize"])
+            minimum_quantity = Decimal(lot["minQty"])
+            minimum_notional = Decimal(str(min_notional_filter.get("notional", min_notional_filter.get("minNotional", "0"))))
+            maximum_quantity = Decimal(lot["maxQty"]) if lot.get("maxQty") else None
+        except Exception as exc:
+            raise ExchangeError(f"BINANCE_USDM: incomplete instrument filters: {exc}") from exc
+        maximum_leverage = None
+        return InstrumentSpec(self.name, market.exchange_symbol, market.symbol, "linear", "USDT",
+                              Decimal("1"), tick, step, minimum_quantity, minimum_notional,
+                              maximum_quantity, maximum_leverage, None, int(time.time()*1000),
+                              "BINANCE_FAPI_EXCHANGE_INFO")
+
+    async def maintenance_tiers(self, market: Market, spec: InstrumentSpec) -> list[MaintenanceTier]:
+        api_key = os.getenv("BINANCE_API_KEY", "").strip()
+        api_secret = os.getenv("BINANCE_API_SECRET", "").strip()
+        if not api_key or not api_secret:
+            raise ExchangeError(
+                "BINANCE_USDM: maintenance tiers require the signed USER_DATA leverage-bracket endpoint; "
+                "configure a dedicated read-only key in the runtime secret store"
+            )
+        if not self.session:
+            raise ExchangeError("BINANCE_USDM: adapter session is not open")
+        params = {"symbol": market.exchange_symbol, "timestamp": int(time.time()*1000), "recvWindow": 5000}
+        query = urlencode(params)
+        signature = hmac.new(api_secret.encode(), query.encode(), hashlib.sha256).hexdigest()
+        url = self.base_url + "fapi/v1/leverageBracket"
+        headers = {"X-MBX-APIKEY": api_key}
+        try:
+            async with self.semaphore:
+                async with self.session.get(url, params={**params, "signature": signature}, headers=headers) as response:
+                    if response.status != 200:
+                        body = (await response.text())[:240]
+                        raise ExchangeError(f"BINANCE_USDM: leverage-bracket HTTP {response.status}: {body}")
+                    payload = await response.json(content_type=None)
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            raise ExchangeError(f"BINANCE_USDM: leverage-bracket request failed: {exc}") from exc
+        rows = payload if isinstance(payload, list) else [payload]
+        item = next((x for x in rows if x.get("symbol") == market.exchange_symbol), None)
+        if not item:
+            raise ExchangeError("BINANCE_USDM: leverage-bracket response omitted requested symbol")
+        now = int(time.time()*1000)
+        result = []
+        for row in item.get("brackets", []):
+            result.append(MaintenanceTier(
+                self.name, market.exchange_symbol, str(row["bracket"]),
+                Decimal(str(row["notionalCap"])), Decimal(str(row["maintMarginRatio"])),
+                Decimal(str(row.get("cum", "0"))), Decimal(str(row["initialLeverage"])),
+                now, "BINANCE_SIGNED_USER_DATA_LEVERAGE_BRACKET"
+            ))
+        if not result:
+            raise ExchangeError("BINANCE_USDM: empty leverage-bracket schedule")
+        return result
+
+    async def funding_snapshot(self, market: Market) -> FundingSnapshot:
+        premium, history = await asyncio.gather(
+            self._get("fapi/v1/premiumIndex", {"symbol": market.exchange_symbol}),
+            self._get("fapi/v1/fundingRate", {"symbol": market.exchange_symbol, "limit": 1}),
+        )
+        if not history:
+            raise ExchangeError("BINANCE_USDM: latest funding event unavailable")
+        last = history[-1]
+        now = int(premium.get("time") or int(time.time()*1000))
+        return FundingSnapshot(
+            self.name, market.exchange_symbol, Decimal(str(last["fundingRate"])),
+            int(last["fundingTime"]), int(premium["nextFundingTime"]),
+            Decimal(str(premium["markPrice"])), now, "BINANCE_FAPI_PREMIUM_INDEX_AND_FUNDING_HISTORY"
+        )
+
+    async def funding_history(self, market: Market, *, start_ms: int, end_ms: int) -> list[FundingEvent]:
+        if start_ms <= 0 or end_ms < start_ms:
+            raise ExchangeError("BINANCE_USDM: invalid funding history range")
+        payload = await self._get("fapi/v1/fundingRate", {
+            "symbol": market.exchange_symbol, "startTime": start_ms, "endTime": end_ms, "limit": 1000
+        })
+        return [FundingEvent(self.name, market.exchange_symbol, int(row["fundingTime"]),
+                             Decimal(str(row["fundingRate"])), None,
+                             "BINANCE_FAPI_FUNDING_RATE_HISTORY_NO_MARK") for row in payload]
