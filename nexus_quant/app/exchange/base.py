@@ -115,6 +115,9 @@ class PublicExchange(ABC):
     async def funding_history(self, market: Market, *, start_ms: int, end_ms: int) -> list[FundingEvent]:
         raise ExchangeError(f"{self.name}: historical funding endpoint is not implemented")
 
+    async def mark_price_at(self, market: Market, timestamp_ms: int) -> Decimal:
+        raise ExchangeError(f"{self.name}: historical mark price at funding time is unavailable")
+
     @staticmethod
     def validate_series(rows: list[Candle], timeframe: str, now_ms: int, min_bars: int = 55) -> list[Candle]:
         try:
