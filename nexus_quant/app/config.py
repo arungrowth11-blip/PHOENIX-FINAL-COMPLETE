@@ -69,6 +69,8 @@ class Settings:
     tenant_data_dir: Path = Path(os.getenv("TENANT_DATA_DIR", "./data/tenants"))
     backup_dir: Path = Path(os.getenv("BACKUP_DIR", "./backups"))
     backup_retention_count: int = _int("BACKUP_RETENTION_COUNT", 14, 1, 365)
+    backup_enabled: bool = _bool("BACKUP_ENABLED", False)
+    backup_interval_seconds: int = _int("BACKUP_INTERVAL_SECONDS", 86400, 3600, 604800)
     metrics_enabled: bool = _bool("METRICS_ENABLED", True)
     require_verified_derivative_tiers: bool = _bool("REQUIRE_VERIFIED_DERIVATIVE_TIERS", True)
     binance_api_key: str = os.getenv("BINANCE_API_KEY", "")
