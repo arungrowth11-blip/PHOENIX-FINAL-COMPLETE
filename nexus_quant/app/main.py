@@ -119,7 +119,16 @@ class TenantServices:
                 import sqlite3
                 with sqlite3.connect(uri, uri=True, timeout=2) as conn:
                     result = conn.execute("PRAGMA quick_check").fetchone()
-                if not result or result[0] != "ok":
+                    tables = {
+                        row[0] for row in conn.execute(
+                            "SELECT name FROM sqlite_master WHERE type='table'"
+                        ).fetchall()
+                    }
+                required = {
+                    "scans", "paper_accounts", "paper_positions", "paper_ledger",
+                    "paper_daily_snapshots", "paper_risk_state", "paper_funding_events",
+                }
+                if not result or result[0] != "ok" or not required.issubset(tables):
                     unhealthy += 1
             except Exception:
                 unhealthy += 1
