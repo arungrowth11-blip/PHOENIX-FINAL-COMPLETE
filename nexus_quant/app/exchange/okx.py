@@ -86,7 +86,7 @@ class OKXSwapPublic(PublicExchange):
                 break
             payload = await self._get("api/v5/market/history-candles", {
                 "instId": market.exchange_symbol, "bar": mapping[timeframe],
-                "after": str(cursor_after), "limit": "100",
+                "after": str(cursor_after), "limit": "300",
             })
             raw = payload.get("data", [])
             if not raw:
