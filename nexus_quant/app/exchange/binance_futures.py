@@ -199,7 +199,9 @@ class BinanceFuturesPublic(PublicExchange):
 
 
     async def mark_price_at(self, market: Market, timestamp_ms: int) -> Decimal:
-        minute_open = timestamp_ms - (timestamp_ms % 60_000)
+        if timestamp_ms % 60_000:
+            raise ExchangeError("BINANCE_USDM: funding timestamp is not aligned to a one-minute mark candle")
+        minute_open = timestamp_ms
         rows = await self._get("fapi/v1/markPriceKlines", {
             "symbol": market.exchange_symbol, "interval": "1m",
             "startTime": minute_open, "endTime": minute_open + 59_999, "limit": 1
