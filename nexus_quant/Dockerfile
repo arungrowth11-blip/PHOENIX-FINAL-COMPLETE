@@ -8,6 +8,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /opt/nexus
 COPY pyproject.toml README.md ./
 COPY app ./app
+COPY scripts ./scripts
 RUN python -m pip install --no-cache-dir . \
     && groupadd --gid 10001 nexus \
     && useradd --uid 10001 --gid 10001 --home-dir /nonexistent --shell /usr/sbin/nologin nexus \
