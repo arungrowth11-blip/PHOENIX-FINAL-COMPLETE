@@ -98,7 +98,7 @@ class IdentityStore:
         with self.connect() as c: rows=c.execute("SELECT user_id,email,role,active,created_at FROM users WHERE tenant_id=? ORDER BY created_at",(actor.tenant_id,)).fetchall()
         return [dict(r) for r in rows]
     def _fail(self,c,key,now):
-        row=c.execute("SELECT * FROM login_attempts WHERE attempt_key=?",(key,)).fetchone()
+        row=c.execute("SELECT * FROM login_attempts WHERE attempt_key=?",(_hash(key,self.pepper),)).fetchone()
         if not row or now-datetime.fromisoformat(row["window_started_at"])>timedelta(minutes=15): n,start=1,now
         else: n,start=int(row["failures"])+1,datetime.fromisoformat(row["window_started_at"])
         block=_ts(now+timedelta(minutes=15)) if n>=8 else None
@@ -134,7 +134,7 @@ class IdentityStore:
             c.execute("UPDATE sessions SET last_seen_at=? WHERE session_hash=?",(_ts(now),row["session_hash"]))
             return Principal(row["user_id"],row["tenant_id"],row["email"],row["role"])
     def revoke_session(self,token):
-        with self.connect() as c: c.execute("UPDATE sessions SET revoked=1 WHERE session_hash=?",(_hash(token),))
+        with self.connect() as c: c.execute("UPDATE sessions SET revoked=1 WHERE session_hash=?",(_hash(token,self.pepper),))
     def tenant_ids(self):
         with self.connect() as c: rows=c.execute("SELECT tenant_id FROM tenants WHERE status='ACTIVE'").fetchall()
         return [r["tenant_id"] for r in rows]
