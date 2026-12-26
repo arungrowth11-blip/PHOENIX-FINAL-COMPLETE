@@ -122,6 +122,10 @@ class PublicExchange(ABC):
                                  start_ms: int, end_ms: int) -> list[Candle]:
         raise ExchangeError(f"{self.name}: historical candle range is not implemented")
 
+    async def historical_mark_candles(self, market: Market, timeframe: str, *,
+                                      start_ms: int, end_ms: int) -> list[Candle]:
+        raise ExchangeError(f"{self.name}: historical mark-price candles are not implemented")
+
 
     @staticmethod
     def validate_series(rows: list[Candle], timeframe: str, now_ms: int, min_bars: int = 55) -> list[Candle]:
