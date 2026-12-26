@@ -1,0 +1,45 @@
+name: NEXUS QUANT CI
+
+on:
+  push:
+    branches: [nexus-quant-foundation-2026-12-26]
+    paths:
+      - "nexus_quant/**"
+      - ".github/workflows/nexus-quant-ci.yml"
+  pull_request:
+    paths:
+      - "nexus_quant/**"
+      - ".github/workflows/nexus-quant-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    name: Python ${{ matrix.python-version }} tests and package build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Unpack NEXUS QUANT source
+        run: |
+          unzip -q nexus_quant/NEXUS_QUANT_SOURCE_0.2.1.zip -d "$RUNNER_TEMP"
+          test -f "$RUNNER_TEMP/nexus_quant/nexus_quant/pyproject.toml"
+      - name: Install, test and build
+        run: |
+          cd "$RUNNER_TEMP/nexus_quant/nexus_quant"
+          python -m pip install --upgrade pip
+          python -m pip install -e '.[dev]' build
+          pytest -q
+          python -m build
