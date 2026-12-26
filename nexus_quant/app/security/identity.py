@@ -77,6 +77,18 @@ class IdentityStore:
             except sqlite3.IntegrityError as e: raise ValueError("Email address is already registered") from e
             self._audit(c,"TENANT_USER_CREATED",actor.tenant_id,actor.user_id,detail={"new_user_id":uid,"role":role})
         return Principal(uid,actor.tenant_id,email,role)
+    def provision_tenant(self,actor,name,email,password):
+        if actor.role!="owner": raise AuthorizationError("Tenant owner role is required to provision a workspace")
+        _password(password); email=_email(email)
+        tid,uid=str(uuid.uuid4()),str(uuid.uuid4()); now=_ts(_now())
+        with self.connect() as c:
+            c.execute("INSERT INTO tenants VALUES(?,?,'ACTIVE',?)",(tid,name.strip()[:120] or "NEXUS Workspace",now))
+            try: c.execute("INSERT INTO users VALUES(?,?,?,?, 'owner',1,?,?)",(uid,tid,email,self.hasher.hash(password),now,now))
+            except sqlite3.IntegrityError as e:
+                c.execute("DELETE FROM tenants WHERE tenant_id=?",(tid,))
+                raise ValueError("Email address is already registered") from e
+            self._audit(c,"TENANT_PROVISIONED",actor.tenant_id,actor.user_id,detail={"new_tenant_id":tid,"new_owner_id":uid})
+        return Principal(uid,tid,email,"owner")
     def list_users(self,actor):
         if not actor.permits("admin"): raise AuthorizationError("Tenant admin role is required")
         with self.connect() as c: rows=c.execute("SELECT user_id,email,role,active,created_at FROM users WHERE tenant_id=? ORDER BY created_at",(actor.tenant_id,)).fetchall()
