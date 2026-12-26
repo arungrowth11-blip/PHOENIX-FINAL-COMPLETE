@@ -21,9 +21,11 @@ class Database:
 
     def healthcheck(self) -> bool:
         try:
+            if not self.path.is_file():
+                return False
             with self.connect() as conn:
-                row = conn.execute("SELECT 1 AS ok").fetchone()
-                return bool(row and row["ok"] == 1)
+                row = conn.execute("PRAGMA quick_check").fetchone()
+                return bool(row and row[0] == "ok")
         except sqlite3.Error:
             return False
 
