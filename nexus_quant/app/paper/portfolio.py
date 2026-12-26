@@ -564,6 +564,7 @@ class PaperPortfolio:
         self, position_id: str, market_price: float, *, bid: float | None = None,
         ask: float | None = None, market_price_exact: str | None = None,
         bid_exact: str | None = None, ask_exact: str | None = None,
+        mark_price_exact: str | None = None,
     ) -> dict[str, Any]:
         if not math.isfinite(market_price) or market_price <= 0:
             raise RiskRejected("mark price must be positive and finite")
@@ -572,6 +573,8 @@ class PaperPortfolio:
                 raise RiskRejected(f"{field} must be finite and positive when supplied")
 
         last = _dec(market_price_exact if market_price_exact not in (None, "") else market_price, "market_price")
+        mark = _dec(mark_price_exact if mark_price_exact not in (None, "") else market_price_exact
+                    if market_price_exact not in (None, "") else market_price, "mark_price")
         bid_d = _dec(bid_exact if bid_exact not in (None, "") else bid, "bid") if bid is not None else None
         ask_d = _dec(ask_exact if ask_exact not in (None, "") else ask, "ask") if ask is not None else None
         if bid_d is not None and ask_d is not None and bid_d > ask_d:
@@ -590,8 +593,9 @@ class PaperPortfolio:
         )
         stop = _value(position, "stop_price_exact", "stop_price")
         target = _value(position, "target_price_exact", "target_price")
+        # Derivative liquidation is mark-price triggered; stop/target execution remains bid/ask based.
         liquidation_hit = liquidation is not None and (
-            executable <= liquidation if side == "LONG" else executable >= liquidation
+            mark <= liquidation if side == "LONG" else mark >= liquidation
         )
         stop_hit = executable <= stop if side == "LONG" else executable >= stop
         target_hit = executable >= target if side == "LONG" else executable <= target
@@ -604,7 +608,7 @@ class PaperPortfolio:
                                        exit_reference_exact=str(executable))
 
         tick = D(position["price_tick"], "price_tick")
-        marked = round_price(executable, tick, direction="down" if side == "LONG" else "up")
+        marked = round_price(mark, tick, direction="down" if side == "LONG" else "up")
         timestamp = now_utc()
         with self.db.connect() as conn:
             conn.execute(
