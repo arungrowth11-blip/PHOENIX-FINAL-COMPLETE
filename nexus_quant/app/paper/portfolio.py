@@ -11,7 +11,7 @@ from app.config import Settings
 from app.db import Database
 from app.derivatives.accounting import (
     DerivativeAccountingError, build_isolated_position, contract_notional,
-    floor_to_step, funding_cashflow, round_price, tier_for_notional,
+    floor_to_step, funding_cashflow, liquidation_price as calculate_liquidation_price, round_price, tier_for_notional,
 )
 from app.derivatives.models import D, FundingEvent, InstrumentSpec, MaintenanceTier
 
@@ -342,6 +342,24 @@ class PaperPortfolio:
             )
         except (DerivativeAccountingError, ValueError) as exc:
             raise RiskRejected(str(exc)) from exc
+        new_funding_total = D(position["funding_paid"] or "0", "funding_paid") + cashflow
+        updated_liquidation = None
+        if position.get("maintenance_rate") is not None:
+            try:
+                updated_liquidation = calculate_liquidation_price(
+                    side=position["side"],
+                    spec=spec,
+                    contracts=D(position["quantity"], "quantity"),
+                    entry_price=D(position["entry_price"], "entry_price"),
+                    initial_margin=D(position["margin_used"], "margin_used"),
+                    maintenance_rate=D(position["maintenance_rate"], "maintenance_rate"),
+                    maintenance_deduction=D(position["maintenance_deduction"] or "0", "maintenance_deduction"),
+                    accrued_funding=new_funding_total,
+                    estimated_exit_fee_rate=Decimal(str(self.settings.paper_fee_bps)) / Decimal("10000"),
+                )
+            except DerivativeAccountingError as exc:
+                if "non-positive" not in str(exc):
+                    raise RiskRejected(str(exc)) from exc
         timestamp = now_utc()
         with self.db.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -356,9 +374,10 @@ class PaperPortfolio:
                     conn.rollback()
                     return {"status": "DUPLICATE_OR_OLD", "cashflow": 0.0}
                 raise
-            conn.execute("UPDATE paper_positions SET funding_paid=?,funding_last_time_ms=?,updated_at=? WHERE position_id=? AND status='OPEN'",
-                         (str(D(position["funding_paid"] or "0", "funding_paid") + cashflow),
-                          event.funding_time_ms, timestamp, position_id))
+            conn.execute("UPDATE paper_positions SET funding_paid=?,funding_last_time_ms=?,liquidation_price=?,updated_at=? WHERE position_id=? AND status='OPEN'",
+                         (str(new_funding_total), event.funding_time_ms,
+                          str(updated_liquidation) if updated_liquidation is not None else None,
+                          timestamp, position_id))
             conn.execute("UPDATE paper_accounts SET realized_pnl=realized_pnl+?,updated_at=? WHERE id=1",
                          (float(cashflow), timestamp))
             conn.execute("INSERT INTO paper_ledger(occurred_at,position_id,event_type,realized_delta,fee,detail_json) VALUES(?,?,?,?,?,?)",
