@@ -3,13 +3,14 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import logging
-from datetime import datetime, timezone
+import time
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
@@ -20,9 +21,15 @@ from app.exchange.base import ExchangeError, PublicExchange
 from app.exchange.registry import build_exchange
 from app.paper.portfolio import PaperPortfolio, RiskRejected
 from app.services.scanner import Scanner
+from app.security.identity import (
+    AccountLocked, AuthenticationError, AuthorizationError, IdentityStore, Principal
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 LOGGER = logging.getLogger("nexus_quant")
+SESSION_COOKIE = "nexus_session"
+CSRF_COOKIE = "nexus_csrf"
+LOGIN_HTML = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NEXUS QUANT Sign in</title><link rel="stylesheet" href="/static/style.css"><body><main class="main"><section class="panel" style="max-width:420px;margin:10vh auto"><div class="eyebrow">NEXUS QUANT / SECURE ACCESS</div><h1>Sign in</h1><p>Use your workspace credentials. Public registration is disabled.</p><form id="login-form"><label>Email</label><input name="email" type="email" autocomplete="username" required><label>Password</label><input name="password" type="password" autocomplete="current-password" required><button class="primary" type="submit">Sign in</button><p id="login-error" role="alert"></p></form></section></main><script src="/static/login.js" defer></script></body></html>"""
 
 
 def _is_loopback_bind(host: str) -> bool:
@@ -38,6 +45,17 @@ class PaperOpenRequest(BaseModel):
     symbol: str = Field(min_length=3, max_length=30, pattern=r"^[A-Z0-9-]+$")
 
 
+class LoginRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=12, max_length=256)
+
+
+class CreateUserRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=12, max_length=256)
+    role: str = Field(pattern=r"^(viewer|operator|admin)$")
+
+
 class AppServices:
     def __init__(self, config: Settings, database: Database,
                  exchange_factory: Callable[[str, Settings], PublicExchange]):
@@ -46,8 +64,23 @@ class AppServices:
         self.exchange_factory = exchange_factory
         self.scanner = Scanner(config, database, exchange_factory)
         self.paper = PaperPortfolio(database, config)
-        self.background_task: asyncio.Task | None = None
 
+
+class TenantServices:
+    """Caches isolated AppServices; tenant identity is always server-derived."""
+    def __init__(self, identity: IdentityStore, config: Settings,
+                 exchange_factory: Callable[[str, Settings], PublicExchange]):
+        self.identity, self.config, self.exchange_factory = identity, config, exchange_factory
+        self._services: dict[str, AppServices] = {}
+
+    def get(self, tenant_id: str) -> AppServices:
+        if tenant_id not in self._services:
+            db_path = self.identity.tenant_database_path(tenant_id)
+            self._services[tenant_id] = AppServices(self.config, Database(db_path), self.exchange_factory)
+        return self._services[tenant_id]
+
+    def all(self) -> list[AppServices]:
+        return [self.get(tenant_id) for tenant_id in self.identity.tenant_ids()]
 
 
 def _exchange_key(exchange_name: str | None) -> str:
@@ -77,12 +110,10 @@ async def _fresh_market(services: AppServices, exchange_name: str, symbol: str):
 
 
 async def refresh_paper_marks(services: AppServices) -> dict:
-    """Refresh all open paper positions with one public-universe fetch per exchange."""
     open_positions = services.paper.positions()
     grouped: dict[str, list[dict]] = {}
     for position in open_positions:
         grouped.setdefault(position["exchange_name"], []).append(position)
-
     results: list[dict] = []
     for exchange_name, positions in grouped.items():
         try:
@@ -94,73 +125,74 @@ async def refresh_paper_marks(services: AppServices) -> dict:
                 for position in positions:
                     market = market_map.get(position["symbol"])
                     if market is None:
-                        results.append({"position_id": position["position_id"], "result": "MARK_FAILED",
-                                        "error": "symbol missing from current exchange market universe"})
+                        results.append({"position_id": position["position_id"], "result": "MARK_FAILED", "error": "symbol missing from current exchange market universe"})
                         continue
-                    if market.observed_at_ms is None or not (
-                        -60_000 <= server_now - market.observed_at_ms <= services.settings.max_data_age_seconds * 1000
-                    ):
-                        results.append({"position_id": position["position_id"], "result": "MARK_FAILED",
-                                        "error": "ticker timestamp missing or stale"})
+                    if market.observed_at_ms is None or not (-60_000 <= server_now - market.observed_at_ms <= services.settings.max_data_age_seconds * 1000):
+                        results.append({"position_id": position["position_id"], "result": "MARK_FAILED", "error": "ticker timestamp missing or stale"})
                         continue
                     if market.bid is None or market.ask is None or market.bid > market.ask:
-                        results.append({"position_id": position["position_id"], "result": "MARK_FAILED",
-                                        "error": "fresh non-crossed bid/ask unavailable"})
+                        results.append({"position_id": position["position_id"], "result": "MARK_FAILED", "error": "fresh non-crossed bid/ask unavailable"})
                         continue
                     try:
-                        result = services.paper.mark_or_close(position["position_id"], market.last_price,
-                                                              bid=market.bid, ask=market.ask)
-                        results.append({"position_id": position["position_id"], "result": result["status"],
-                                        "reason": result.get("reason")})
+                        result = services.paper.mark_or_close(position["position_id"], market.last_price, bid=market.bid, ask=market.ask)
+                        results.append({"position_id": position["position_id"], "result": result["status"], "reason": result.get("reason")})
                     except RiskRejected as exc:
-                        results.append({"position_id": position["position_id"], "result": "MARK_FAILED",
-                                        "error": str(exc)})
+                        results.append({"position_id": position["position_id"], "result": "MARK_FAILED", "error": str(exc)})
         except Exception as exc:
             LOGGER.warning("Paper mark refresh failed for %s: %s", exchange_name, exc)
-            results.extend({"position_id": position["position_id"], "result": "MARK_FAILED",
-                            "error": f"{type(exc).__name__}: {exc}"} for position in positions)
-
+            results.extend({"position_id": p["position_id"], "result": "MARK_FAILED", "error": f"{type(exc).__name__}: {exc}"} for p in positions)
     updated = sum(1 for item in results if item["result"] != "MARK_FAILED")
     return {"updated": updated, "results": results, "account": services.paper.account()}
 
 
 def create_app(config: Settings = settings, database: Database | None = None,
                exchange_factory: Callable[[str, Settings], PublicExchange] = build_exchange) -> FastAPI:
-    if not _is_loopback_bind(config.host):
-        raise RuntimeError(
-            "Unauthenticated remote binding is disabled. Keep HOST on loopback until "
-            "authentication, authorization, TLS and tenant isolation are implemented."
-        )
-    db = database or Database(config.database_path)
-    services = AppServices(config, db, exchange_factory)
+    loopback = _is_loopback_bind(config.host)
+    if not loopback and not (config.auth_enabled and config.cookie_secure and config.trusted_proxy_tls):
+        raise RuntimeError("Remote bind requires AUTH_ENABLED, COOKIE_SECURE and TRUST_PROXY_TLS behind a TLS reverse proxy")
+    if config.auth_enabled:
+        if len(config.session_secret) < 32:
+            raise RuntimeError("SESSION_SECRET must contain at least 32 characters when authentication is enabled")
+        if not config.cookie_secure or not config.trusted_proxy_tls:
+            raise RuntimeError("Production authentication requires secure cookies and a trusted TLS reverse proxy")
 
-    async def periodic_scans() -> None:
-        while True:
-            await asyncio.sleep(config.scan_interval_seconds)
-            try:
-                await services.scanner.run_once()
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                LOGGER.exception("Scheduled market scan failed; worker will retry next interval")
+    default_db = database or Database(config.database_path)
+    default_services = AppServices(config, default_db, exchange_factory)
+    identity = IdentityStore(config.identity_database_path, config.tenant_data_dir,
+                             session_ttl_hours=config.session_ttl_hours) if config.auth_enabled else None
+    tenant_services = TenantServices(identity, config, exchange_factory) if identity else None
 
-    async def periodic_paper_marks() -> None:
-        while True:
-            await asyncio.sleep(config.paper_mark_interval_seconds)
-            if not services.paper.positions():
-                continue
-            try:
-                await refresh_paper_marks(services)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                LOGGER.exception("Scheduled paper mark failed; stale marks are retained")
+    def request_services(request: Request) -> AppServices:
+        return getattr(request.state, "services", default_services)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        tasks = [asyncio.create_task(periodic_paper_marks())]
-        if config.auto_scan:
-            tasks.append(asyncio.create_task(periodic_scans()))
+        async def paper_monitor():
+            while True:
+                await asyncio.sleep(config.paper_mark_interval_seconds)
+                current = tenant_services.all() if tenant_services else [default_services]
+                for item in current:
+                    if item.paper.positions():
+                        try:
+                            await refresh_paper_marks(item)
+                        except Exception:
+                            LOGGER.exception("Scheduled paper monitor failed; stale marks retained")
+                if identity:
+                    identity.cleanup_expired_sessions()
+
+        async def scan_worker():
+            while True:
+                await asyncio.sleep(config.scan_interval_seconds)
+                if not config.auto_scan:
+                    continue
+                current = tenant_services.all() if tenant_services else [default_services]
+                for item in current:
+                    try:
+                        await item.scanner.run_once()
+                    except Exception:
+                        LOGGER.exception("Scheduled scan failed; next interval will retry")
+
+        tasks = [asyncio.create_task(paper_monitor()), asyncio.create_task(scan_worker())]
         yield
         for task in tasks:
             task.cancel()
@@ -170,23 +202,99 @@ def create_app(config: Settings = settings, database: Database | None = None,
             except asyncio.CancelledError:
                 pass
 
-    application = FastAPI(title=config.app_name, version="0.2.2", lifespan=lifespan)
-    application.state.services = services
+    application = FastAPI(title=config.app_name, version="0.3.0", lifespan=lifespan)
+    application.state.services = default_services
+    application.state.identity = identity
+    application.state.tenant_services = tenant_services
+
     @application.middleware("http")
-    async def security_headers(request: Request, call_next):
-        response = await call_next(request)
+    async def auth_and_security(request: Request, call_next):
+        path = request.url.path
+        request.state.services = default_services
+        safe = request.method in {"GET", "HEAD", "OPTIONS"}
+        if identity and path not in {"/auth/login", "/api/health"} and not path.startswith("/static/"):
+            token = request.cookies.get(SESSION_COOKIE)
+            try:
+                principal = identity.resolve_session(
+                    token,
+                    csrf_token=request.headers.get("x-csrf-token") or request.cookies.get(CSRF_COOKIE),
+                    require_csrf=not safe,
+                )
+                required_role = "viewer"
+                if path.startswith("/api/admin/"):
+                    required_role = "admin"
+                elif request.method not in {"GET", "HEAD", "OPTIONS"} and path.startswith(("/api/scan", "/api/paper/")):
+                    required_role = "operator"
+                if not principal.permits(required_role):
+                    return JSONResponse({"detail": "Insufficient role"}, status_code=403)
+                request.state.principal = principal
+                request.state.services = tenant_services.get(principal.tenant_id)
+            except AuthenticationError:
+                if path == "/" and safe:
+                    return HTMLResponse(LOGIN_HTML, status_code=200)
+                return JSONResponse({"detail": "Authentication required"}, status_code=401)
+            except AuthorizationError as exc:
+                return JSONResponse({"detail": str(exc)}, status_code=403)
+
+        started = time.perf_counter()
+        try:
+            response = await call_next(request)
+        except Exception:
+            LOGGER.exception("Unhandled request failure")
+            raise
+        elapsed = time.perf_counter() - started
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
         response.headers["Cache-Control"] = "no-store"
+        response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+        response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+        response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+        if config.auth_enabled and config.cookie_secure:
+            response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
+        response.headers["X-Request-Duration-Ms"] = str(round(elapsed * 1000, 2))
         return response
 
     application.mount("/static", StaticFiles(directory=BASE_DIR / "web" / "static"), name="static")
     templates = Jinja2Templates(directory=BASE_DIR / "web" / "templates")
 
+    @application.post("/auth/login")
+    async def login(body: LoginRequest, request: Request, response: Response):
+        if not identity:
+            raise HTTPException(status_code=404, detail="Authentication is disabled in local development mode")
+        try:
+            principal, session, csrf = identity.login(body.email, body.password,
+                                                       remote_ip=request.client.host if request.client else None)
+        except AccountLocked as exc:
+            raise HTTPException(status_code=429, detail=str(exc)) from exc
+        except (AuthenticationError, ValueError) as exc:
+            raise HTTPException(status_code=401, detail="Invalid email or password") from exc
+        response.set_cookie(SESSION_COOKIE, session, max_age=config.session_ttl_hours * 3600,
+                            httponly=True, secure=config.cookie_secure, samesite="strict", path="/")
+        response.set_cookie(CSRF_COOKIE, csrf, max_age=config.session_ttl_hours * 3600,
+                            httponly=False, secure=config.cookie_secure, samesite="strict", path="/")
+        return {"authenticated": True, "user": {"email": principal.email, "role": principal.role, "tenant_id": principal.tenant_id}}
+
+    @application.post("/auth/logout")
+    async def logout(request: Request, response: Response):
+        if identity and request.cookies.get(SESSION_COOKIE):
+            identity.revoke_session(request.cookies[SESSION_COOKIE])
+        response.delete_cookie(SESSION_COOKIE, path="/", secure=config.cookie_secure, httponly=True, samesite="strict")
+        response.delete_cookie(CSRF_COOKIE, path="/", secure=config.cookie_secure, httponly=False, samesite="strict")
+        return {"authenticated": False}
+
+    @application.get("/auth/me")
+    async def auth_me(request: Request):
+        principal = getattr(request.state, "principal", None)
+        if not principal:
+            raise HTTPException(status_code=401, detail="Authentication required")
+        return {"authenticated": True, "user": {"email": principal.email, "role": principal.role, "tenant_id": principal.tenant_id}}
+
     @application.get("/", response_class=HTMLResponse)
     async def dashboard(request: Request):
+        services = request_services(request)
+        principal = getattr(request.state, "principal", None)
         return templates.TemplateResponse(request, "dashboard.html", {
             "app_name": config.app_name, "equity": config.paper_equity_usdt,
             "top_n": config.top_n_markets, "auto_scan": config.auto_scan,
@@ -197,80 +305,81 @@ def create_app(config: Settings = settings, database: Database | None = None,
             "position_size_pct": config.max_position_size_pct,
             "portfolio_risk_pct": config.max_portfolio_risk_pct,
             "paper_leverage": config.paper_max_leverage,
+            "user_email": principal.email if principal else "Local operator",
         })
 
     @application.get("/api/health")
     async def health():
-        database_ok = db.healthcheck()
-        if not database_ok:
-            raise HTTPException(status_code=503, detail={"status": "degraded", "database": "unavailable"})
-        return {"status": "ok", "app": config.app_name, "version": "0.2.2",
-                "database": "ok", "scanner_running": services.scanner.running,
+        system_ok = identity.healthcheck() if identity else default_db.healthcheck()
+        if not system_ok:
+            raise HTTPException(status_code=503, detail={"status": "degraded", "identity_database": "unavailable"})
+        return {"status": "ok", "app": config.app_name, "version": "0.3.0",
+                "identity_database": "ok" if identity else "disabled",
                 "execution_mode": "PAPER_ONLY", "live_trading": False,
-                "exchange_order_routes": False, "db_path_configured": True}
+                "exchange_order_routes": False, "remote_access": bool(config.auth_enabled and config.cookie_secure and config.trusted_proxy_tls)}
 
     @application.get("/api/state")
-    async def state():
+    async def state(request: Request):
+        services = request_services(request)
+        db = services.database
         return {"scanner_running": services.scanner.running, "latest_scan": db.latest_scan(),
                 "recent_scans": db.recent_scans(), "paper_account": services.paper.account(),
                 "paper_positions": services.paper.positions(), "settings": {
-                    "universe_limit": config.top_n_markets,
-                    "scan_interval_seconds": config.scan_interval_seconds,
+                    "universe_limit": config.top_n_markets, "scan_interval_seconds": config.scan_interval_seconds,
                     "paper_reference_equity_usdt": config.paper_equity_usdt,
                     "exchange_priority": config.exchange_priority.split(","),
-                    "auto_scan": config.auto_scan, "max_drawdown_pct": config.max_drawdown_pct, "paper_mark_interval_seconds": config.paper_mark_interval_seconds, "live_trading": False,
-                    "order_routing": False}}
+                    "auto_scan": config.auto_scan, "max_drawdown_pct": config.max_drawdown_pct,
+                    "paper_mark_interval_seconds": config.paper_mark_interval_seconds,
+                    "live_trading": False, "order_routing": False}}
 
     @application.get("/api/paper/account")
-    async def paper_account():
-        return services.paper.account()
+    async def paper_account(request: Request):
+        return request_services(request).paper.account()
 
     @application.get("/api/paper/positions")
-    async def paper_positions(include_closed: bool = False):
-        return {"positions": services.paper.positions(include_closed=include_closed)}
+    async def paper_positions(request: Request, include_closed: bool = False):
+        return {"positions": request_services(request).paper.positions(include_closed=include_closed)}
 
     @application.post("/api/scan")
-    async def start_scan():
+    async def start_scan(request: Request):
         try:
-            return await services.scanner.run_once()
+            return await request_services(request).scanner.run_once()
         except RuntimeError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @application.post("/api/paper/positions/open")
-    async def paper_open(body: PaperOpenRequest):
+    async def paper_open(body: PaperOpenRequest, request: Request):
+        services = request_services(request)
+        db = services.database
         latest = db.latest_scan()
         if not latest or latest.get("status") not in {"SCAN_COMPLETE", "PARTIAL_DATA"}:
             raise HTTPException(status_code=409, detail="No completed scan is available")
-        signal = next((x for x in latest.get("decisions", [])
-                       if x.get("symbol") == body.symbol and x.get("decision") == "CANDIDATE_ONLY"), None)
+        signal = next((x for x in latest.get("decisions", []) if x.get("symbol") == body.symbol and x.get("decision") == "CANDIDATE_ONLY"), None)
         if not signal or not signal.get("atr_abs_30m"):
             raise HTTPException(status_code=409, detail="Symbol is not a current CANDIDATE_ONLY signal")
         try:
             completed_at = datetime.fromisoformat(latest["completed_at"].replace("Z", "+00:00"))
-            if completed_at.tzinfo is None:
-                completed_at = completed_at.replace(tzinfo=timezone.utc)
+            if completed_at.tzinfo is None: completed_at = completed_at.replace(tzinfo=timezone.utc)
             age_seconds = (datetime.now(timezone.utc) - completed_at.astimezone(timezone.utc)).total_seconds()
             if age_seconds < -60 or age_seconds > services.settings.max_data_age_seconds:
                 raise HTTPException(status_code=409, detail="Candidate scan is stale; run a fresh scan before opening paper")
             market = await _fresh_market(services, signal.get("exchange"), body.symbol)
             signal_price = float(signal.get("last_price") or 0)
-            if signal_price <= 0:
-                raise HTTPException(status_code=409, detail="Candidate has no valid reference price")
+            if signal_price <= 0: raise HTTPException(status_code=409, detail="Candidate has no valid reference price")
             drift_pct = abs(market.last_price - signal_price) / signal_price * 100
             if drift_pct > services.settings.max_signal_price_drift_pct:
                 raise HTTPException(status_code=409, detail=f"Market moved {drift_pct:.2f}% since signal; candidate invalidated")
             entry = market.ask if signal.get("side") == "LONG" else market.bid
-            result = services.paper.open_from_signal(
-                symbol=body.symbol, exchange=market.exchange, side=signal["side"],
-                entry_price=float(entry), atr_abs=float(signal["atr_abs_30m"]))
-            return result
+            return services.paper.open_from_signal(symbol=body.symbol, exchange=market.exchange, side=signal["side"],
+                                                   entry_price=float(entry), atr_abs=float(signal["atr_abs_30m"]))
         except RiskRejected as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ExchangeError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     @application.post("/api/paper/positions/{position_id}/close")
-    async def paper_close(position_id: str):
+    async def paper_close(position_id: str, request: Request):
+        services = request_services(request)
         position = services.paper.get_position(position_id)
         if not position or position["status"] != "OPEN":
             raise HTTPException(status_code=404, detail="Open paper position not found")
@@ -284,8 +393,22 @@ def create_app(config: Settings = settings, database: Database | None = None,
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     @application.post("/api/paper/mark")
-    async def paper_mark():
-        return await refresh_paper_marks(services)
+    async def paper_mark(request: Request):
+        return await refresh_paper_marks(request_services(request))
+
+    @application.get("/api/admin/users")
+    async def list_users(request: Request):
+        if not identity: raise HTTPException(status_code=404, detail="Identity is disabled")
+        return {"users": identity.list_users(request.state.principal)}
+
+    @application.post("/api/admin/users")
+    async def create_user(body: CreateUserRequest, request: Request):
+        if not identity: raise HTTPException(status_code=404, detail="Identity is disabled")
+        try:
+            user = identity.create_user(request.state.principal, body.email, body.password, body.role)
+        except (ValueError, AuthorizationError) as exc:
+            raise HTTPException(status_code=403 if isinstance(exc, AuthorizationError) else 400, detail=str(exc)) from exc
+        return {"user": {"user_id": user.user_id, "tenant_id": user.tenant_id, "email": user.email, "role": user.role}}
 
     return application
 
@@ -296,4 +419,5 @@ services = app.state.services
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("app.main:app", host=settings.host, port=settings.port, reload=False)
+    uvicorn.run("app.main:app", host=settings.host, port=settings.port, reload=False,
+                proxy_headers=settings.trusted_proxy_tls, forwarded_allow_ips="127.0.0.1")
