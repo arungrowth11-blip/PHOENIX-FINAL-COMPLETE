@@ -218,7 +218,6 @@ def _simulate_fold(dataset: HistoricalDataset, *, test_start_ms: int, test_end_m
                 "fees": float(position["fees"]), "net_pnl": float(net),
             })
             position = None
-        peak = max(peak, equity)
         marked_equity = equity
         if position is not None:
             # Conservative intrabar mark-to-market at the adverse mark-price extreme.
@@ -227,6 +226,7 @@ def _simulate_fold(dataset: HistoricalDataset, *, test_start_ms: int, test_end_m
             unrealized = direction * (adverse_mark - position["entry_price"]) * position["quantity"] * instrument.base_units_per_contract
             estimated_close_fee = adverse_mark * position["quantity"] * instrument.base_units_per_contract * fee_rate
             marked_equity = equity + float(unrealized - estimated_close_fee)
+        peak = max(peak, marked_equity)
         candle_day = datetime.fromtimestamp(next_bar.close_time_ms / 1000, tz=timezone.utc).date().isoformat()
         if candle_day != daily_key:
             daily_key = candle_day
