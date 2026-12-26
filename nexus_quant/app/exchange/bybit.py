@@ -236,11 +236,32 @@ class BybitLinearPublic(PublicExchange):
     async def funding_history(self, market: Market, *, start_ms: int, end_ms: int) -> list[FundingEvent]:
         if start_ms <= 0 or end_ms < start_ms:
             raise ExchangeError("BYBIT_LINEAR: invalid funding history range")
-        payload = await self._get("v5/market/funding/history", {
-            "category": "linear", "symbol": market.exchange_symbol, "startTime": start_ms,
-            "endTime": end_ms, "limit": 200
-        })
-        rows = payload.get("result", {}).get("list", [])
-        return [FundingEvent(self.name, market.exchange_symbol, int(row["fundingRateTimestamp"]),
-                             Decimal(str(row["fundingRate"])), None,
-                             "BYBIT_V5_FUNDING_HISTORY_NO_MARK") for row in rows]
+        cursor = start_ms
+        events: dict[int, FundingEvent] = {}
+        for _ in range(100):
+            if cursor > end_ms:
+                break
+            payload = await self._get("v5/market/funding/history", {
+                "category": "linear", "symbol": market.exchange_symbol,
+                "startTime": cursor, "endTime": end_ms, "limit": 200
+            })
+            rows = payload.get("result", {}).get("list", [])
+            if not rows:
+                break
+            timestamps = []
+            for row in rows:
+                ts = int(row["fundingRateTimestamp"])
+                timestamps.append(ts)
+                if start_ms <= ts <= end_ms:
+                    events[ts] = FundingEvent(
+                        self.name, market.exchange_symbol, ts,
+                        Decimal(str(row["fundingRate"])), None,
+                        "BYBIT_V5_FUNDING_HISTORY_NO_MARK"
+                    )
+            next_cursor = max(timestamps) + 1
+            if next_cursor <= cursor or len(rows) < 200:
+                break
+            cursor = next_cursor
+        else:
+            raise ExchangeError("BYBIT_LINEAR: funding history pagination limit exceeded")
+        return [events[key] for key in sorted(events)]
