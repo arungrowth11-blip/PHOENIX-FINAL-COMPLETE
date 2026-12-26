@@ -24,6 +24,9 @@ from app.services.scanner import Scanner
 from app.security.identity import (
     AccountLocked, AuthenticationError, AuthorizationError, IdentityStore, Principal
 )
+from app.ops.backup import backup_databases
+from app.ops.metrics import metrics
+from app.ops.logging_config import configure_logging
 
 BASE_DIR = Path(__file__).resolve().parent
 LOGGER = logging.getLogger("nexus_quant")
@@ -153,6 +156,7 @@ async def refresh_paper_marks(services: AppServices) -> dict:
 
 def create_app(config: Settings = settings, database: Database | None = None,
                exchange_factory: Callable[[str, Settings], PublicExchange] = build_exchange) -> FastAPI:
+    configure_logging()
     loopback = _is_loopback_bind(config.host)
     if not loopback and not (config.auth_enabled and config.cookie_secure and config.trusted_proxy_tls):
         raise RuntimeError("Unauthenticated remote binding is disabled; remote bind requires AUTH_ENABLED, COOKIE_SECURE and TRUST_PROXY_TLS behind a TLS reverse proxy")
@@ -165,7 +169,7 @@ def create_app(config: Settings = settings, database: Database | None = None,
     default_db = database or Database(config.database_path)
     default_services = AppServices(config, default_db, exchange_factory)
     identity = IdentityStore(config.identity_database_path, config.tenant_data_dir,
-                             session_ttl_hours=config.session_ttl_hours) if config.auth_enabled else None
+                             session_ttl_hours=config.session_ttl_hours, pepper=config.session_secret) if config.auth_enabled else None
     tenant_services = TenantServices(identity, config, exchange_factory) if identity else None
 
     def request_services(request: Request) -> AppServices:
@@ -199,6 +203,21 @@ def create_app(config: Settings = settings, database: Database | None = None,
                         LOGGER.exception("Scheduled scan failed; next interval will retry")
 
         tasks = [asyncio.create_task(paper_monitor()), asyncio.create_task(scan_worker())]
+        if config.backup_enabled:
+            async def backup_worker():
+                while True:
+                    try:
+                        backup_databases(
+                            system_database=config.identity_database_path if identity else config.database_path,
+                            tenant_directory=config.tenant_data_dir if identity else config.database_path.parent / "__no_tenants__",
+                            backup_directory=config.backup_dir,
+                            retention_count=config.backup_retention_count,
+                        )
+                        LOGGER.info("NEXUS database snapshot completed")
+                    except Exception:
+                        LOGGER.exception("NEXUS backup failed; previous verified archives are retained")
+                    await asyncio.sleep(config.backup_interval_seconds)
+            tasks.append(asyncio.create_task(backup_worker()))
         yield
         for task in tasks:
             task.cancel()
@@ -215,53 +234,56 @@ def create_app(config: Settings = settings, database: Database | None = None,
 
     @application.middleware("http")
     async def auth_and_security(request: Request, call_next):
+        started = metrics.begin()
         path = request.url.path
         request.state.services = default_services
         safe = request.method in {"GET", "HEAD", "OPTIONS"}
-        if identity and path not in {"/auth/login", "/api/health"} and not path.startswith("/static/"):
-            token = request.cookies.get(SESSION_COOKIE)
-            try:
+        response = None
+        try:
+            if identity and path not in {"/auth/login", "/api/health"} and not path.startswith("/static/"):
+                token = request.cookies.get(SESSION_COOKIE)
                 principal = identity.resolve_session(
                     token,
-                    csrf_token=request.headers.get("x-csrf-token") or request.cookies.get(CSRF_COOKIE),
+                    csrf_token=request.headers.get("x-csrf-token"),
                     require_csrf=not safe,
                 )
                 required_role = "viewer"
+                if path == "/metrics" or path.startswith("/api/admin/"):
+                    required_role = "admin"
                 if path.startswith("/api/platform/"):
                     required_role = "owner"
-                elif path.startswith("/api/admin/"):
-                    required_role = "admin"
                 elif request.method not in {"GET", "HEAD", "OPTIONS"} and path.startswith(("/api/scan", "/api/paper/")):
                     required_role = "operator"
                 if not principal.permits(required_role):
-                    return JSONResponse({"detail": "Insufficient role"}, status_code=403)
-                request.state.principal = principal
-                request.state.services = tenant_services.get(principal.tenant_id)
-            except AuthenticationError:
-                if path == "/" and safe:
-                    return HTMLResponse(LOGIN_HTML, status_code=200)
-                return JSONResponse({"detail": "Authentication required"}, status_code=401)
-            except AuthorizationError as exc:
-                return JSONResponse({"detail": str(exc)}, status_code=403)
-
-        started = time.perf_counter()
-        try:
-            response = await call_next(request)
+                    response = JSONResponse({"detail": "Insufficient role"}, status_code=403)
+                else:
+                    request.state.principal = principal
+                    request.state.services = tenant_services.get(principal.tenant_id)
+            if response is None:
+                response = await call_next(request)
+        except AuthenticationError:
+            response = HTMLResponse(LOGIN_HTML, status_code=200) if path == "/" and safe else JSONResponse({"detail": "Authentication required"}, status_code=401)
+        except AuthorizationError as exc:
+            response = JSONResponse({"detail": str(exc)}, status_code=403)
         except Exception:
+            metrics.finish(request.method, "unhandled", 500, started)
             LOGGER.exception("Unhandled request failure")
             raise
-        elapsed = time.perf_counter() - started
+
+        route = request.scope.get("route")
+        route_name = getattr(route, "path", None) or ("auth_denied" if response.status_code in {401, 403} else "unmatched")
+        metrics.finish(request.method, route_name, response.status_code, started)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
         response.headers["Cache-Control"] = "no-store"
-        response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+        response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
         response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
         response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
         if config.auth_enabled and config.cookie_secure:
             response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
-        response.headers["X-Request-Duration-Ms"] = str(round(elapsed * 1000, 2))
+        response.headers["X-Request-Duration-Ms"] = str(round((time.perf_counter() - started) * 1000, 2))
         return response
 
     application.mount("/static", StaticFiles(directory=BASE_DIR / "web" / "static"), name="static")
@@ -315,6 +337,10 @@ def create_app(config: Settings = settings, database: Database | None = None,
             "paper_leverage": config.paper_max_leverage,
             "user_email": principal.email if principal else "Local operator",
         })
+
+    @application.get("/metrics")
+    async def metrics_endpoint():
+        return Response(metrics.prometheus_text(), media_type="text/plain; version=0.0.4; charset=utf-8")
 
     @application.get("/api/health")
     async def health():
