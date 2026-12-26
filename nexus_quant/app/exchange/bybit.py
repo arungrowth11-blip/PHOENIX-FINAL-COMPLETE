@@ -161,9 +161,10 @@ class BybitLinearPublic(PublicExchange):
         history = await self.funding_history(market, start_ms=1, end_ms=int(time.time()*1000))
         if not history:
             raise ExchangeError("BYBIT_LINEAR: latest settled funding event unavailable")
+        latest = max(history, key=lambda event: event.funding_time_ms)
         return FundingSnapshot(
-            self.name, market.exchange_symbol, Decimal(str(history[-1].funding_rate)),
-            int(history[-1].funding_time_ms),
+            self.name, market.exchange_symbol, Decimal(str(latest.funding_rate)),
+            int(latest.funding_time_ms),
             int(ticker["nextFundingTime"]) if ticker.get("nextFundingTime") else None,
             Decimal(str(ticker["markPrice"])), int(ticker_payload.get("time") or time.time()*1000),
             "BYBIT_V5_TICKER_AND_FUNDING_HISTORY"
