@@ -1,4 +1,5 @@
 from dataclasses import replace
+from datetime import datetime, timezone
 from decimal import Decimal
 
 import pytest
@@ -10,6 +11,7 @@ from app.paper.portfolio import PaperPortfolio, RiskRejected
 
 
 def verified_spec():
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     return InstrumentSpec(
         exchange="OKX_LINEAR_SWAP", exchange_symbol="BTC-USDT-SWAP",
         canonical_symbol="BTCUSDT", contract_type="linear", settle_currency="USDT",
@@ -17,16 +19,17 @@ def verified_spec():
         quantity_step=Decimal("1"), minimum_quantity=Decimal("1"),
         minimum_notional=Decimal("5"), maximum_quantity=Decimal("10000"),
         maximum_leverage=Decimal("50"), funding_interval_minutes=480,
-        source_timestamp_ms=1_800_000_000_000, source="OKX_V5_PUBLIC_INSTRUMENTS",
+        source_timestamp_ms=now_ms, source="OKX_V5_PUBLIC_INSTRUMENTS",
     )
 
 
 def verified_tiers():
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     return [
         MaintenanceTier(
             "OKX_LINEAR_SWAP", "BTC-USDT-SWAP", "1",
             Decimal("1000000"), Decimal("0.005"), Decimal("0"),
-            Decimal("50"), 1_800_000_000_000, "OKX_V5_PUBLIC_POSITION_TIERS",
+            Decimal("50"), now_ms, "OKX_V5_PUBLIC_POSITION_TIERS",
             Decimal("10000"),
         )
     ]
