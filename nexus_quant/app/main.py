@@ -149,7 +149,7 @@ def create_app(config: Settings = settings, database: Database | None = None,
                exchange_factory: Callable[[str, Settings], PublicExchange] = build_exchange) -> FastAPI:
     loopback = _is_loopback_bind(config.host)
     if not loopback and not (config.auth_enabled and config.cookie_secure and config.trusted_proxy_tls):
-        raise RuntimeError("Remote bind requires AUTH_ENABLED, COOKIE_SECURE and TRUST_PROXY_TLS behind a TLS reverse proxy")
+        raise RuntimeError("Unauthenticated remote binding is disabled; remote bind requires AUTH_ENABLED, COOKIE_SECURE and TRUST_PROXY_TLS behind a TLS reverse proxy")
     if config.auth_enabled:
         if len(config.session_secret) < 32:
             raise RuntimeError("SESSION_SECRET must contain at least 32 characters when authentication is enabled")
@@ -221,7 +221,9 @@ def create_app(config: Settings = settings, database: Database | None = None,
                     require_csrf=not safe,
                 )
                 required_role = "viewer"
-                if path.startswith("/api/admin/"):
+                if path.startswith("/api/platform/"):
+                    required_role = "owner"
+                elif path.startswith("/api/admin/"):
                     required_role = "admin"
                 elif request.method not in {"GET", "HEAD", "OPTIONS"} and path.startswith(("/api/scan", "/api/paper/")):
                     required_role = "operator"
@@ -395,6 +397,18 @@ def create_app(config: Settings = settings, database: Database | None = None,
     @application.post("/api/paper/mark")
     async def paper_mark(request: Request):
         return await refresh_paper_marks(request_services(request))
+
+    @application.post("/api/platform/tenants")
+    async def provision_tenant(body: CreateUserRequest, request: Request):
+        if not identity: raise HTTPException(status_code=404, detail="Identity is disabled")
+        tenant_name = (request.query_params.get("name") or "NEXUS Workspace")[:120]
+        try:
+            owner = identity.provision_tenant(request.state.principal, tenant_name, body.email, body.password)
+        except (ValueError, AuthorizationError) as exc:
+            raise HTTPException(status_code=403 if isinstance(exc, AuthorizationError) else 400, detail=str(exc)) from exc
+        # Materialize the new tenant's isolated database before returning the owner credentials.
+        tenant_services.get(owner.tenant_id)
+        return {"tenant": {"tenant_id": owner.tenant_id, "owner_email": owner.email, "role": owner.role}}
 
     @application.get("/api/admin/users")
     async def list_users(request: Request):
