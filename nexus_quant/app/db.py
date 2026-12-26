@@ -75,11 +75,48 @@ class Database:
                     updated_at TEXT NOT NULL
                 );
             """)
-            # Idempotent migrations for exchange contract units and funding ledger.
+            # Exact-decimal persistence migrations. REAL columns remain for compatibility/UI,
+            # while risk and accounting calculations use the canonical TEXT decimal snapshots.
+            table_additions = {
+                "paper_accounts": {
+                    "initial_equity_exact": "TEXT",
+                    "realized_pnl_exact": "TEXT",
+                },
+                "paper_risk_state": {
+                    "peak_equity_exact": "TEXT",
+                },
+                "paper_daily_snapshots": {
+                    "starting_equity_exact": "TEXT",
+                },
+                "paper_ledger": {
+                    "realized_delta_exact": "TEXT",
+                    "fee_exact": "TEXT",
+                },
+            }
+            for table_name, additions_for_table in table_additions.items():
+                existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table_name})")}
+                for column_name, declaration in additions_for_table.items():
+                    if column_name not in existing:
+                        conn.execute(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {declaration}")
+
+            # Idempotent migrations for exact position economics and exchange contract units.
             position_columns = {row["name"] for row in conn.execute("PRAGMA table_info(paper_positions)")}
             additions = {
                 "exchange_symbol": "TEXT",
                 "risk_at_open": "REAL NOT NULL DEFAULT 0",
+                "risk_at_open_exact": "TEXT",
+                "contract_quantity_exact": "TEXT",
+                "entry_price_exact": "TEXT",
+                "mark_price_exact": "TEXT",
+                "stop_price_exact": "TEXT",
+                "target_price_exact": "TEXT",
+                "exit_price_exact": "TEXT",
+                "notional_exact": "TEXT",
+                "margin_used_exact": "TEXT",
+                "entry_fee_exact": "TEXT",
+                "exit_fee_exact": "TEXT",
+                "gross_pnl_exact": "TEXT",
+                "net_pnl_exact": "TEXT",
                 "contract_multiplier": "TEXT NOT NULL DEFAULT '1'",
                 "contract_step": "TEXT NOT NULL DEFAULT '0.000001'",
                 "price_tick": "TEXT NOT NULL DEFAULT '0.000001'",
@@ -95,6 +132,20 @@ class Database:
             for name, declaration in additions.items():
                 if name not in position_columns:
                     conn.execute(f"ALTER TABLE paper_positions ADD COLUMN {name} {declaration}")
+            # Backfill only old rows. These strings preserve the best value recoverable
+            # from legacy REAL columns; new entries write source Decimal values directly.
+            conn.execute("UPDATE paper_accounts SET initial_equity_exact=CAST(initial_equity AS TEXT) WHERE initial_equity_exact IS NULL")
+            conn.execute("UPDATE paper_accounts SET realized_pnl_exact=CAST(realized_pnl AS TEXT) WHERE realized_pnl_exact IS NULL")
+            conn.execute("UPDATE paper_risk_state SET peak_equity_exact=CAST(peak_equity AS TEXT) WHERE peak_equity_exact IS NULL")
+            conn.execute("UPDATE paper_daily_snapshots SET starting_equity_exact=CAST(starting_equity AS TEXT) WHERE starting_equity_exact IS NULL")
+            conn.execute("UPDATE paper_positions SET contract_quantity_exact=CAST(quantity AS TEXT) WHERE contract_quantity_exact IS NULL")
+            conn.execute("UPDATE paper_positions SET entry_price_exact=CAST(entry_price AS TEXT) WHERE entry_price_exact IS NULL")
+            conn.execute("UPDATE paper_positions SET mark_price_exact=CAST(mark_price AS TEXT) WHERE mark_price_exact IS NULL")
+            conn.execute("UPDATE paper_positions SET stop_price_exact=CAST(stop_price AS TEXT) WHERE stop_price_exact IS NULL")
+            conn.execute("UPDATE paper_positions SET target_price_exact=CAST(target_price AS TEXT) WHERE target_price_exact IS NULL")
+            conn.execute("UPDATE paper_positions SET notional_exact=CAST(notional AS TEXT) WHERE notional_exact IS NULL")
+            conn.execute("UPDATE paper_positions SET margin_used_exact=CAST(margin_used AS TEXT) WHERE margin_used_exact IS NULL")
+            conn.execute("UPDATE paper_positions SET entry_fee_exact=CAST(entry_fee AS TEXT) WHERE entry_fee_exact IS NULL")
             conn.executescript("""
                 CREATE TABLE IF NOT EXISTS paper_funding_events (
                     event_id INTEGER PRIMARY KEY AUTOINCREMENT,
