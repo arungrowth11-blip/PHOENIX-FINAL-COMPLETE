@@ -247,23 +247,23 @@ class BybitLinearPublic(PublicExchange):
         return result_tiers
 
     async def funding_snapshot(self, market: Market) -> FundingSnapshot:
-        ticker_payload = await self._get("v5/market/tickers", {
+        payload = await self._get("v5/market/tickers", {
             "category": "linear", "symbol": market.exchange_symbol
         })
-        rows = ticker_payload.get("result", {}).get("list", [])
+        rows = payload.get("result", {}).get("list", [])
         if not rows:
             raise ExchangeError("BYBIT_LINEAR: funding ticker is unavailable")
         ticker = rows[0]
-        history = await self.funding_history(market, start_ms=1, end_ms=int(time.time()*1000))
-        if not history:
-            raise ExchangeError("BYBIT_LINEAR: latest settled funding event unavailable")
-        latest = max(history, key=lambda event: event.funding_time_ms)
+        if ticker.get("fundingRate") in (None, "") or ticker.get("markPrice") in (None, ""):
+            raise ExchangeError("BYBIT_LINEAR: ticker omitted funding rate or mark price")
+        source_time = int(payload.get("time") or time.time() * 1000)
+        funding_time = int(ticker.get("nextFundingTime") or ticker.get("prevFundingTime") or source_time)
         return FundingSnapshot(
-            self.name, market.exchange_symbol, Decimal(str(latest.funding_rate)),
-            int(latest.funding_time_ms),
+            self.name, market.exchange_symbol, Decimal(str(ticker["fundingRate"])),
+            funding_time,
             int(ticker["nextFundingTime"]) if ticker.get("nextFundingTime") else None,
-            Decimal(str(ticker["markPrice"])), int(ticker_payload.get("time") or time.time()*1000),
-            "BYBIT_V5_TICKER_AND_FUNDING_HISTORY"
+            Decimal(str(ticker["markPrice"])), source_time,
+            "BYBIT_V5_MARKET_TICKER",
         )
 
 
