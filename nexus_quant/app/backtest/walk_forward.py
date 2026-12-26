@@ -10,7 +10,8 @@ from typing import Any
 from app.backtest.archive import HistoricalDataset
 from app.derivatives.accounting import (
     DerivativeAccountingError, build_isolated_position, contract_notional,
-    floor_to_step, funding_cashflow, round_price,
+    floor_to_step, funding_cashflow,
+    liquidation_price as calculate_liquidation_price, round_price,
 )
 from app.derivatives.models import D
 from app.engine.decision import evaluate_market
@@ -149,6 +150,9 @@ def _simulate_fold(dataset: HistoricalDataset, *, test_start_ms: int, test_end_m
                 "position_id": str(uuid.uuid4()), "side": side, "quantity": quantity,
                 "entry_price": entry, "entry_time_ms": next_bar.open_time_ms,
                 "stop": stop, "target": target, "liquidation_price": isolated.liquidation_price,
+                "initial_margin": isolated.initial_margin,
+                "maintenance_rate": isolated.maintenance_rate,
+                "maintenance_deduction": isolated.maintenance_deduction,
                 "entry_fee": entry_fee, "funding": Decimal("0"), "exit_fee": Decimal("0"),
                 "fees": entry_fee, "notional": notional,
             }
@@ -173,6 +177,23 @@ def _simulate_fold(dataset: HistoricalDataset, *, test_start_ms: int, test_end_m
             )
             position["funding"] += cashflow
             equity += float(cashflow)
+            # Funding changes isolated wallet equity and therefore the liquidation threshold.
+            # Recompute with the same accounting equation as the paper ledger.
+            try:
+                position["liquidation_price"] = calculate_liquidation_price(
+                    side=position["side"], spec=instrument,
+                    contracts=position["quantity"], entry_price=position["entry_price"],
+                    initial_margin=position["initial_margin"],
+                    maintenance_rate=position["maintenance_rate"],
+                    maintenance_deduction=position["maintenance_deduction"],
+                    accrued_funding=position["funding"],
+                    estimated_exit_fee_rate=fee_rate,
+                )
+            except DerivativeAccountingError as exc:
+                if "non-positive" in str(exc):
+                    position["liquidation_price"] = None
+                else:
+                    raise
 
         mark = marks.get(next_bar.open_time_ms)
         if mark is None:
