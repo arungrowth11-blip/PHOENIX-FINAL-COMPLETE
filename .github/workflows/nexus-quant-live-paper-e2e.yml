@@ -1,6 +1,10 @@
 name: NEXUS real exchange and paper-only E2E
 
 on:
+  push:
+    paths:
+      - "nexus_quant/**"
+      - ".github/workflows/nexus-quant-live-paper-e2e.yml"
   workflow_dispatch:
   schedule:
     - cron: "31 */6 * * *"
