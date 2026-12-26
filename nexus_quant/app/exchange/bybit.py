@@ -139,6 +139,48 @@ class BybitLinearPublic(PublicExchange):
                 raise ExchangeError("BYBIT_LINEAR: historical candles contain duplicate/gapped intervals")
         return result
 
+    async def historical_mark_candles(self, market: Market, timeframe: str, *,
+                                      start_ms: int, end_ms: int) -> list[Candle]:
+        mapping = {"4h": "240", "1h": "60", "30m": "30"}
+        if timeframe not in mapping or start_ms <= 0 or end_ms <= start_ms:
+            raise ExchangeError("BYBIT_LINEAR: invalid historical mark candle range")
+        interval = self.supported_timeframes[timeframe]
+        cursor_end = end_ms
+        by_open: dict[int, Candle] = {}
+        for _ in range(1000):
+            if cursor_end < start_ms:
+                break
+            payload = await self._get("v5/market/mark-price-kline", {
+                "category": "linear", "symbol": market.exchange_symbol,
+                "interval": mapping[timeframe], "start": start_ms,
+                "end": cursor_end, "limit": 1000,
+            })
+            raw = payload.get("result", {}).get("list", [])
+            if not raw:
+                break
+            opens=[]
+            for item in raw:
+                try:
+                    open_ms=int(item[0]); close_ms=open_ms+interval-1; opens.append(open_ms)
+                    if start_ms <= open_ms and close_ms < end_ms and close_ms < int(time.time()*1000):
+                        by_open[open_ms]=Candle(open_ms,close_ms,float(item[1]),float(item[2]),
+                            float(item[3]),float(item[4]),0.0,None,True)
+                except (IndexError,TypeError,ValueError) as exc:
+                    raise ExchangeError("BYBIT_LINEAR: malformed historical mark candle") from exc
+            oldest=min(opens); next_end=oldest-1
+            if next_end >= cursor_end or len(raw)<1000:
+                break
+            cursor_end=next_end
+        else:
+            raise ExchangeError("BYBIT_LINEAR: mark-price pagination limit exceeded")
+        result=[by_open[key] for key in sorted(by_open)]
+        for left,right in zip(result,result[1:]):
+            if right.open_time_ms-left.open_time_ms != interval:
+                raise ExchangeError("BYBIT_LINEAR: historical mark series contains a gap")
+        if not result:
+            raise ExchangeError("BYBIT_LINEAR: historical mark range returned no candles")
+        return result
+
     async def _instrument_row(self, market: Market) -> dict[str, Any]:
         rows = await self._instruments()
         item = next((x for x in rows if x.get("symbol") == market.exchange_symbol), None)
