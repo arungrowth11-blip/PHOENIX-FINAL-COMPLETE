@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import time
+from decimal import Decimal
 from typing import Any
 
 from app.exchange.base import ExchangeError, PublicExchange
 from app.market_data.models import Candle, Market
 from app.market_data.validation import validate_market
+from app.derivatives.models import FundingEvent, FundingSnapshot, InstrumentSpec, MaintenanceTier
 
 
 class BybitLinearPublic(PublicExchange):
@@ -87,3 +89,94 @@ class BybitLinearPublic(PublicExchange):
                 raise ExchangeError(f"BYBIT_LINEAR: malformed {timeframe} candle")
         rows.sort(key=lambda x: x.open_time_ms)
         return self.validate_series([x for x in rows if x.close_time_ms < now_ms and x.confirmed], timeframe, now_ms)
+
+
+    async def _instrument_row(self, market: Market) -> dict[str, Any]:
+        rows = await self._instruments()
+        item = next((x for x in rows if x.get("symbol") == market.exchange_symbol), None)
+        if not item:
+            raise ExchangeError("BYBIT_LINEAR: requested instrument specification not found")
+        return item
+
+    async def contract_spec(self, market: Market) -> InstrumentSpec:
+        item = await self._instrument_row(market)
+        price_filter = item.get("priceFilter", {})
+        lot_filter = item.get("lotSizeFilter", {})
+        leverage_filter = item.get("leverageFilter", {})
+        try:
+            return InstrumentSpec(
+                self.name, market.exchange_symbol, market.symbol, "linear", "USDT", Decimal("1"),
+                Decimal(str(price_filter["tickSize"])),
+                Decimal(str(lot_filter["qtyStep"])),
+                Decimal(str(lot_filter["minOrderQty"])),
+                Decimal(str(lot_filter.get("minNotionalValue", "0"))),
+                Decimal(str(lot_filter["maxMktOrderQty"])) if lot_filter.get("maxMktOrderQty") else None,
+                Decimal(str(leverage_filter["maxLeverage"])) if leverage_filter.get("maxLeverage") else None,
+                int(item["fundingInterval"]) if item.get("fundingInterval") else None,
+                int(time.time()*1000), "BYBIT_V5_INSTRUMENTS_INFO"
+            )
+        except Exception as exc:
+            raise ExchangeError(f"BYBIT_LINEAR: incomplete instrument filters: {exc}") from exc
+
+    async def maintenance_tiers(self, market: Market, spec: InstrumentSpec) -> list[MaintenanceTier]:
+        rows: list[dict[str, Any]] = []
+        cursor = None
+        for _ in range(100):
+            params = {"category": "linear", "symbol": market.exchange_symbol}
+            if cursor:
+                params["cursor"] = cursor
+            payload = await self._get("v5/market/risk-limit", params)
+            result = payload.get("result", {})
+            rows.extend(result.get("list", []))
+            cursor = result.get("nextPageCursor") or None
+            if not cursor:
+                break
+        else:
+            raise ExchangeError("BYBIT_LINEAR: risk tier pagination limit exceeded")
+        now = int(time.time()*1000)
+        result_tiers = []
+        for row in rows:
+            if row.get("symbol") != market.exchange_symbol:
+                continue
+            result_tiers.append(MaintenanceTier(
+                self.name, market.exchange_symbol, str(row["id"]),
+                Decimal(str(row["riskLimitValue"])),
+                Decimal(str(row["maintenanceMargin"])),
+                Decimal(str(row.get("mmDeduction", "0"))),
+                Decimal(str(row["maxLeverage"])),
+                now, "BYBIT_V5_PUBLIC_RISK_LIMIT"
+            ))
+        if not result_tiers:
+            raise ExchangeError("BYBIT_LINEAR: public risk-limit response has no tiers for the instrument")
+        return result_tiers
+
+    async def funding_snapshot(self, market: Market) -> FundingSnapshot:
+        ticker_payload = await self._get("v5/market/tickers", {
+            "category": "linear", "symbol": market.exchange_symbol
+        })
+        rows = ticker_payload.get("result", {}).get("list", [])
+        if not rows:
+            raise ExchangeError("BYBIT_LINEAR: funding ticker is unavailable")
+        ticker = rows[0]
+        history = await self.funding_history(market, start_ms=1, end_ms=int(time.time()*1000))
+        if not history:
+            raise ExchangeError("BYBIT_LINEAR: latest settled funding event unavailable")
+        return FundingSnapshot(
+            self.name, market.exchange_symbol, Decimal(str(history[-1].funding_rate)),
+            int(history[-1].funding_time_ms),
+            int(ticker["nextFundingTime"]) if ticker.get("nextFundingTime") else None,
+            Decimal(str(ticker["markPrice"])), int(ticker_payload.get("time") or time.time()*1000),
+            "BYBIT_V5_TICKER_AND_FUNDING_HISTORY"
+        )
+
+    async def funding_history(self, market: Market, *, start_ms: int, end_ms: int) -> list[FundingEvent]:
+        if start_ms <= 0 or end_ms < start_ms:
+            raise ExchangeError("BYBIT_LINEAR: invalid funding history range")
+        payload = await self._get("v5/market/funding/history", {
+            "category": "linear", "symbol": market.exchange_symbol, "startTime": start_ms,
+            "endTime": end_ms, "limit": 200
+        })
+        rows = payload.get("result", {}).get("list", [])
+        return [FundingEvent(self.name, market.exchange_symbol, int(row["fundingRateTimestamp"]),
+                             Decimal(str(row["fundingRate"])), None,
+                             "BYBIT_V5_FUNDING_HISTORY_NO_MARK") for row in rows]
