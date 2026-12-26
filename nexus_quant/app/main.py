@@ -24,6 +24,7 @@ from app.services.scanner import Scanner
 from app.security.identity import (
     AccountLocked, AuthenticationError, AuthorizationError, IdentityStore, Principal
 )
+from app.derivatives.models import FundingEvent
 from app.ops.backup import backup_databases
 from app.ops.metrics import metrics
 from app.ops.logging_config import configure_logging
@@ -211,6 +212,8 @@ def create_app(config: Settings = settings, database: Database | None = None,
             raise RuntimeError("SESSION_SECRET must contain at least 32 characters when authentication is enabled")
         if not config.cookie_secure or not config.trusted_proxy_tls:
             raise RuntimeError("Production authentication requires secure cookies and a trusted TLS reverse proxy")
+        if not config.require_verified_derivative_tiers:
+            raise RuntimeError("Authenticated production mode requires verified exchange instrument filters and maintenance tiers")
 
     identity = IdentityStore(config.identity_database_path, config.tenant_data_dir,
                              session_ttl_hours=config.session_ttl_hours, pepper=config.session_secret) if config.auth_enabled else None
@@ -444,9 +447,15 @@ def create_app(config: Settings = settings, database: Database | None = None,
             age_seconds = (datetime.now(timezone.utc) - completed_at.astimezone(timezone.utc)).total_seconds()
             if age_seconds < -60 or age_seconds > services.settings.max_data_age_seconds:
                 raise HTTPException(status_code=409, detail="Candidate scan is stale; run a fresh scan before opening paper")
-            market, instrument_spec, maintenance_tiers, server_now = await _fresh_derivative_context(
-                services, signal.get("exchange"), body.symbol
-            )
+            if services.settings.require_verified_derivative_tiers:
+                market, instrument_spec, maintenance_tiers, server_now = await _fresh_derivative_context(
+                    services, signal.get("exchange"), body.symbol
+                )
+            else:
+                # Explicit local research mode only; authenticated production mode refuses this branch.
+                market = await _fresh_market(services, signal.get("exchange"), body.symbol)
+                instrument_spec, maintenance_tiers = None, None
+                server_now = int(datetime.now(timezone.utc).timestamp() * 1000)
             signal_price = float(signal.get("last_price") or 0)
             if signal_price <= 0: raise HTTPException(status_code=409, detail="Candidate has no valid reference price")
             drift_pct = abs(market.last_price - signal_price) / signal_price * 100
