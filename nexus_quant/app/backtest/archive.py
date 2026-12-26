@@ -226,9 +226,18 @@ def load_archive(path: Path) -> HistoricalDataset:
                     raise HistoricalDataError(f"{timeframe} historical data has a gap/duplicate")
             if rows[0].open_time_ms != int(manifest["start_ms"]):
                 raise HistoricalDataError(f"{timeframe} history does not start at the exact declared collection boundary")
-            if rows[-1].close_time_ms != int(manifest["end_ms"]) - 1:
-                raise HistoricalDataError(f"{timeframe} history does not reach the latest completed candle at the collection boundary")
-            validate_candles(rows, timeframe, int(manifest["end_ms"]), min_bars=60, max_missing_bars=0)
+            expected_last_open = ((int(manifest["end_ms"]) - 1) // interval_ms) * interval_ms
+            expected_last_close = expected_last_open + interval_ms - 1
+            if rows[-1].close_time_ms != expected_last_close:
+                raise HistoricalDataError(
+                    f"{timeframe} history does not reach its latest completed bar at the collection boundary"
+                )
+            # validate_candles expects the clock immediately after this timeframe's
+            # last completed candle, not the requested 30m collection boundary.
+            validate_candles(
+                rows, timeframe, expected_last_close + 1,
+                min_bars=60, max_missing_bars=0
+            )
         if len(mark_candles) != len(candles["30m"]):
             raise HistoricalDataError("Historical 30m traded and mark-price bar counts differ")
         validate_candles(mark_candles, "30m", int(manifest["end_ms"]), min_bars=60, max_missing_bars=0)
