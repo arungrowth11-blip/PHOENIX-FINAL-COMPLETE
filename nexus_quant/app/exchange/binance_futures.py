@@ -154,6 +154,18 @@ class BinanceFuturesPublic(PublicExchange):
             Decimal(str(premium["markPrice"])), now, "BINANCE_FAPI_PREMIUM_INDEX_AND_FUNDING_HISTORY"
         )
 
+
+    async def mark_price_at(self, market: Market, timestamp_ms: int) -> Decimal:
+        minute_open = timestamp_ms - (timestamp_ms % 60_000)
+        rows = await self._get("fapi/v1/markPriceKlines", {
+            "symbol": market.exchange_symbol, "interval": "1m",
+            "startTime": minute_open, "endTime": minute_open + 59_999, "limit": 1
+        })
+        row = next((x for x in rows if int(x[0]) == minute_open), None)
+        if not row:
+            raise ExchangeError("BINANCE_USDM: no mark-price candle at funding minute")
+        return Decimal(str(row[1]))
+
     async def funding_history(self, market: Market, *, start_ms: int, end_ms: int) -> list[FundingEvent]:
         if start_ms <= 0 or end_ms < start_ms:
             raise ExchangeError("BINANCE_USDM: invalid funding history range")
