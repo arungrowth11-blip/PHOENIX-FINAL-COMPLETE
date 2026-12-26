@@ -114,6 +114,7 @@ class IdentityStore:
             except (VerifyMismatchError,VerificationError,InvalidHashError): valid=False
             if not row or not valid or not row["active"] or row["tenant_status"]!="ACTIVE":
                 self._fail(c,key,now); self._audit(c,"LOGIN_REJECTED",ip=remote_ip,detail={"account_known":bool(row)})
+                c.commit()  # Persist lockout/audit counters before returning the authentication error.
                 raise AuthenticationError("Invalid email or password")
             c.execute("DELETE FROM login_attempts WHERE attempt_key=?",(_hash(key,self.pepper),))
             if self.hasher.check_needs_rehash(encoded): c.execute("UPDATE users SET password_hash=?,updated_at=? WHERE user_id=?",(self.hasher.hash(password),_ts(now),row["user_id"]))
