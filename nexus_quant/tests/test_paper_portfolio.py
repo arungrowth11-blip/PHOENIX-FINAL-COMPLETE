@@ -149,3 +149,46 @@ def test_peak_equity_drawdown_persists_and_blocks_new_positions(tmp_path):
     with pytest.raises(RiskRejected, match="maximum drawdown"):
         restarted.open_from_signal(symbol="ETHUSDT", exchange="OKX_LINEAR_SWAP",
                                    side="LONG", entry_price=3000, atr_abs=20)
+
+
+def test_drawdown_circuit_breaker_flattens_open_paper_position(tmp_path):
+    config=replace(
+        Settings(),paper_equity_usdt=10000,max_risk_per_trade_pct=1.0,
+        max_portfolio_risk_pct=5.0,max_position_size_pct=100.0,
+        max_daily_loss_pct=5.0,max_drawdown_pct=0.01,
+    )
+    portfolio=PaperPortfolio(Database(tmp_path/"forced-drawdown.sqlite3"),config)
+    opened=portfolio.open_from_signal(
+        symbol="BTCUSDT",exchange="OKX_LINEAR_SWAP",side="LONG",
+        entry_price=50000,atr_abs=100,
+    )
+    position=opened["position"]
+    marked=portfolio.mark_or_close(
+        position["position_id"],49980,bid=49980,ask=49981,
+        market_price_exact="49980.00",bid_exact="49980.00",ask_exact="49981.00",
+    )
+    assert marked["status"]=="CLOSED"
+    assert marked["reason"]=="MAX_DRAWDOWN_BREACH"
+    assert marked["position"]["status"]=="CLOSED"
+    assert marked["account"]["drawdown_limit_reached"] is True
+
+
+def test_daily_loss_circuit_breaker_flattens_open_paper_position(tmp_path):
+    config=replace(
+        Settings(),paper_equity_usdt=10000,max_risk_per_trade_pct=1.0,
+        max_portfolio_risk_pct=5.0,max_position_size_pct=100.0,
+        max_daily_loss_pct=0.01,max_drawdown_pct=5.0,
+    )
+    portfolio=PaperPortfolio(Database(tmp_path/"forced-daily-loss.sqlite3"),config)
+    opened=portfolio.open_from_signal(
+        symbol="BTCUSDT",exchange="OKX_LINEAR_SWAP",side="LONG",
+        entry_price=50000,atr_abs=100,
+    )
+    position=opened["position"]
+    marked=portfolio.mark_or_close(
+        position["position_id"],49980,bid=49980,ask=49981,
+        market_price_exact="49980.00",bid_exact="49980.00",ask_exact="49981.00",
+    )
+    assert marked["status"]=="CLOSED"
+    assert marked["reason"]=="MAX_DAILY_LOSS_BREACH"
+    assert marked["position"]["status"]=="CLOSED"
