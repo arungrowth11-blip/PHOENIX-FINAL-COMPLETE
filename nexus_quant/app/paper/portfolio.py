@@ -71,8 +71,9 @@ class PaperPortfolio:
         drawdown_pct = max(0.0, (peak_equity - equity) / peak_equity * 100.0)
         margin = sum(float(r["margin_used"]) for r in open_rows)
         open_risk = sum(
-            float(r["quantity"]) * float(r["contract_multiplier"] or 1)
-            * abs(float(r["entry_price"]) - float(r["stop_price"]))
+            float(r["risk_at_open"] or 0) if "risk_at_open" in r.keys() and float(r["risk_at_open"] or 0) > 0
+            else float(r["quantity"]) * float(r["contract_multiplier"] or 1)
+                 * abs(float(r["entry_price"]) - float(r["stop_price"]))
             for r in open_rows
         )
         funding_paid = sum(
@@ -281,13 +282,14 @@ class PaperPortfolio:
             conn.execute("""INSERT INTO paper_positions
                 (position_id,symbol,exchange_name,side,quantity,entry_price,mark_price,stop_price,target_price,
                  notional,margin_used,entry_fee,opened_at,updated_at,status,
-                 contract_multiplier,contract_step,price_tick,leverage,maintenance_rate,
+                 exchange_symbol,risk_at_open,contract_multiplier,contract_step,price_tick,leverage,maintenance_rate,
                  maintenance_deduction,liquidation_price,instrument_source,tier_source,
                  funding_paid,funding_last_time_ms)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'OPEN',?,?,?,?,?,?,?,?,?,?,?,?)""",
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'OPEN',?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (position_id, symbol, exchange, side, float(quantity), float(fill), float(fill),
                  float(stop), float(target), float(notional), float(margin_used), float(entry_fee),
-                 timestamp, timestamp, str(multiplier), str(contract_step), str(price_tick),
+                 timestamp, timestamp, spec.exchange_symbol if spec is not None else symbol,
+                 float(proposed_risk), str(multiplier), str(contract_step), str(price_tick),
                  str(leverage), str(maintenance_rate) if maintenance_rate is not None else None,
                  str(maintenance_deduction), str(liquidation) if liquidation is not None else None,
                  instrument_source, tier_source, "0", funding_last_time_ms))
