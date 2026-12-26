@@ -7,7 +7,7 @@ from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError, VerificationError, InvalidHashError
 
 ROLES={"viewer":10,"operator":20,"admin":30,"owner":40}
-EMAIL_RE=re.compile(r"^[^\\s@]{1,64}@[^\\s@]{1,190}$")
+EMAIL_RE=re.compile(r"^[^\s@]{1,64}@[^\s@]{1,190}$")
 def _now(): return datetime.now(timezone.utc)
 def _ts(v): return v.isoformat(timespec="seconds")
 def _hash(v, pepper=""):
