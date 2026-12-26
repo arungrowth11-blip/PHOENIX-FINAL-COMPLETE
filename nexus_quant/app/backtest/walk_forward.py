@@ -28,6 +28,8 @@ class BacktestConfig:
     stop_atr_multiple: Decimal = Decimal("1.5")
     target_r_multiple: Decimal = Decimal("2")
     max_open_positions: int = 1
+    max_daily_loss_pct: Decimal = Decimal("2.0")
+    max_drawdown_pct: Decimal = Decimal("8.0")
 
 
 def _ms(text: str) -> int:
@@ -80,6 +82,10 @@ def _simulate_fold(dataset: HistoricalDataset, *, test_start_ms: int, test_end_m
     trades: list[dict[str, Any]] = []
     position: dict[str, Any] | None = None
     funding_index = 0
+    daily_key: str | None = None
+    daily_start_equity = equity
+    daily_lockout = False
+    drawdown_lockout = False
     fee_rate = config.fee_bps_per_side / Decimal("10000")
     slip_rate = config.slippage_bps_per_side / Decimal("10000")
     instrument = dataset.instrument
@@ -94,7 +100,7 @@ def _simulate_fold(dataset: HistoricalDataset, *, test_start_ms: int, test_end_m
             continue
         if next_bar.open_time_ms >= test_end_ms:
             break
-        if position is None:
+        if position is None and not daily_lockout and not drawdown_lockout:
             history: dict[str, list] = {}
             for tf, rows in dataset.candles.items():
                 visible = [row for row in rows if row.close_time_ms <= decision_time]
@@ -116,7 +122,8 @@ def _simulate_fold(dataset: HistoricalDataset, *, test_start_ms: int, test_end_m
             raw_target = entry + stop_distance * config.target_r_multiple if side == "LONG" else entry - stop_distance * config.target_r_multiple
             stop = round_price(raw_stop, instrument.price_tick, direction="down" if side == "LONG" else "up")
             target = round_price(raw_target, instrument.price_tick, direction="down" if side == "LONG" else "up")
-            risk_budget = Decimal(str(equity)) * config.risk_per_trade_pct / Decimal("100")
+            effective_risk_pct = min(config.risk_per_trade_pct, config.max_portfolio_risk_pct)
+            risk_budget = Decimal(str(equity)) * effective_risk_pct / Decimal("100")
             max_notional = Decimal(str(equity)) * config.max_position_notional_pct / Decimal("100")
             risk_per_contract = abs(entry - stop) * instrument.base_units_per_contract + entry * instrument.base_units_per_contract * (fee_rate * 2 + slip_rate * 2)
             qty_by_risk = risk_budget / risk_per_contract
@@ -220,7 +227,17 @@ def _simulate_fold(dataset: HistoricalDataset, *, test_start_ms: int, test_end_m
             unrealized = direction * (adverse_mark - position["entry_price"]) * position["quantity"] * instrument.base_units_per_contract
             estimated_close_fee = adverse_mark * position["quantity"] * instrument.base_units_per_contract * fee_rate
             marked_equity = equity + float(unrealized - estimated_close_fee)
-        curve.append({"time_ms": next_bar.close_time_ms, "equity": marked_equity})
+        candle_day = datetime.fromtimestamp(next_bar.close_time_ms / 1000, tz=timezone.utc).date().isoformat()
+        if candle_day != daily_key:
+            daily_key = candle_day
+            daily_start_equity = marked_equity
+            daily_lockout = False
+        if daily_start_equity > 0 and marked_equity <= daily_start_equity * (1 - float(config.max_daily_loss_pct) / 100):
+            daily_lockout = True
+        if peak > 0 and (peak - marked_equity) / peak * 100 >= float(config.max_drawdown_pct):
+            drawdown_lockout = True
+        curve.append({"time_ms": next_bar.close_time_ms, "equity": marked_equity,
+                      "daily_lockout": daily_lockout, "drawdown_lockout": drawdown_lockout})
 
     # Close any remaining OOS position at the final completed close; no trade is carried beyond the fold.
     if position is not None:
@@ -244,6 +261,8 @@ def _simulate_fold(dataset: HistoricalDataset, *, test_start_ms: int, test_end_m
             "gross_pnl": float(gross), "funding_cashflow": float(position["funding"]),
             "fees": float(position["fees"]), "net_pnl": float(net),
         })
+        curve.append({"time_ms": last_bar.close_time_ms, "equity": equity,
+                      "daily_lockout": daily_lockout, "drawdown_lockout": drawdown_lockout})
     return {
         "test_start_ms": test_start_ms, "test_end_ms": test_end_ms,
         "start_equity_usdt": float(config.starting_equity_usdt),
@@ -251,6 +270,22 @@ def _simulate_fold(dataset: HistoricalDataset, *, test_start_ms: int, test_end_m
         "metrics": _metrics(trades, float(config.starting_equity_usdt), equity, curve),
         "trades": trades, "equity_curve": curve,
     }
+
+
+def _aggregate_fold_curves(folds: list[dict[str, Any]], total_start_equity: float,
+                           per_fold_start_equity: float) -> list[dict[str, Any]]:
+    """Aggregate independent fold accounts without resetting the portfolio baseline."""
+    curve: list[dict[str, Any]] = []
+    accumulated_pnl = 0.0
+    for fold in folds:
+        for row in fold.get("equity_curve", [])[1:]:
+            fold_pnl = float(row["equity"]) - per_fold_start_equity
+            curve.append({
+                "time_ms": row.get("time_ms"),
+                "equity": total_start_equity + accumulated_pnl + fold_pnl,
+            })
+        accumulated_pnl += float(fold["end_equity_usdt"]) - per_fold_start_equity
+    return curve
 
 
 def run_walk_forward(dataset: HistoricalDataset, *, training_days: int = 30,
@@ -305,7 +340,9 @@ def run_walk_forward(dataset: HistoricalDataset, *, training_days: int = 30,
         },
         "execution_assumptions": {
             "leverage": str(config.leverage),
-            "risk_per_trade_pct": str(config.risk_per_trade_pct),
+            "risk_per_trade_pct": str(min(config.risk_per_trade_pct, config.max_portfolio_risk_pct)),
+            "max_daily_loss_pct": str(config.max_daily_loss_pct),
+            "max_drawdown_pct": str(config.max_drawdown_pct),
             "max_position_notional_pct": str(config.max_position_notional_pct),
             "fee_bps_per_side": str(config.fee_bps_per_side),
             "slippage_bps_per_side": str(config.slippage_bps_per_side),
@@ -325,11 +362,9 @@ def run_walk_forward(dataset: HistoricalDataset, *, training_days: int = 30,
                 all_trades,
                 all_start * len(folds),
                 all_start * len(folds) + combined_net,
-                [{"equity": all_start * len(folds)}] + [
-                    {"equity": all_start + sum(float(t["net_pnl"]) for t in fold["trades"][:i+1])}
-                    for fold in folds
-                    for i in range(len(fold["trades"]))
-                ],
+                [{"equity": all_start * len(folds)}] + _aggregate_fold_curves(
+                    folds, all_start * len(folds), all_start
+                ),
             ),
             "independent_fold_average_return_pct": (
                 sum(fold["metrics"]["return_pct"] or 0.0 for fold in folds) / len(folds)
