@@ -46,6 +46,17 @@ class IdentityStore:
     def connect(self):
         c=sqlite3.connect(self.path,timeout=20); c.row_factory=sqlite3.Row
         c.execute("PRAGMA foreign_keys=ON"); c.execute("PRAGMA busy_timeout=20000"); return c
+    def _create_empty_tenant_database(self, tenant_id: str) -> None:
+        # Materialise the isolated file at provisioning time so readiness checks
+        # never mistake an intentionally uninitialised workspace for a healthy DB.
+        path = self.tenant_database_path(tenant_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(path, timeout=20) as tenant_db:
+            tenant_db.execute("PRAGMA journal_mode=WAL")
+            result = tenant_db.execute("PRAGMA quick_check").fetchone()
+            if not result or result[0] != "ok":
+                raise sqlite3.DatabaseError("New tenant database failed SQLite quick_check")
+
     def _init(self):
         with self.connect() as c:
             c.execute("PRAGMA journal_mode=WAL")
@@ -68,6 +79,7 @@ class IdentityStore:
             c.execute("INSERT INTO tenants VALUES(?,?,'ACTIVE',?)",(tid,name.strip()[:120] or "NEXUS Workspace",now))
             c.execute("INSERT INTO users VALUES(?,?,?,?, 'owner',1,?,?)",(uid,tid,email,self.hasher.hash(password),now,now))
             self._audit(c,"OWNER_BOOTSTRAPPED",tid,uid)
+        self._create_empty_tenant_database(tid)
         return Principal(uid,tid,email,"owner")
     def create_user(self,actor,email,password,role):
         if not actor.permits("admin"): raise AuthorizationError("Tenant admin role is required")
@@ -92,6 +104,7 @@ class IdentityStore:
                 c.execute("DELETE FROM tenants WHERE tenant_id=?",(tid,))
                 raise ValueError("Email address is already registered") from e
             self._audit(c,"TENANT_PROVISIONED",actor.tenant_id,actor.user_id,detail={"new_tenant_id":tid,"new_owner_id":uid})
+        self._create_empty_tenant_database(tid)
         return Principal(uid,tid,email,"owner")
     def list_users(self,actor):
         if not actor.permits("admin"): raise AuthorizationError("Tenant admin role is required")
