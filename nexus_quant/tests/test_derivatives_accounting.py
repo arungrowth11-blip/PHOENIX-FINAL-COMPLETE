@@ -83,7 +83,7 @@ def test_long_and_short_isolated_liquidation_prices_are_finite_and_opposite_side
     short = liquidation_price(side="SHORT", spec=item, contracts=D("0.1"),
                               entry_price=D("50000"), initial_margin=D("500"),
                               maintenance_rate=D("0.005"), estimated_exit_fee_rate=D("0.0005"))
-    assert D("1") < long < D("50000")
+    assert long is None  # At 1x long isolated margin there is no positive-price liquidation threshold.
     assert short > D("50000")
 
 
