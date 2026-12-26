@@ -118,6 +118,32 @@ async def _fresh_market(services: AppServices, exchange_name: str, symbol: str):
         return market
 
 
+async def _fresh_derivative_context(services: AppServices, exchange_name: str, symbol: str):
+    key = _exchange_key(exchange_name)
+    async with services.exchange_factory(key, services.settings) as exchange:
+        server_now = await exchange.server_time_ms()
+        markets = await exchange.market_universe()
+        market = next((item for item in markets if item.symbol == symbol), None)
+        if market is None:
+            raise ExchangeError(f"{symbol} is no longer listed as a tradable market on {key}")
+        if market.observed_at_ms is None or not (
+            -60_000 <= server_now - market.observed_at_ms
+            <= services.settings.max_data_age_seconds * 1000
+        ):
+            raise ExchangeError("Ticker is stale or lacks an exchange timestamp")
+        if market.bid is None or market.ask is None or market.bid > market.ask:
+            raise ExchangeError("Fresh, non-crossed bid/ask is required for paper entry")
+        spec = await exchange.contract_spec(market)
+        tiers = await exchange.maintenance_tiers(market, spec)
+        if not tiers:
+            raise ExchangeError("Verified maintenance tier schedule is required")
+        if server_now - spec.source_timestamp_ms > 86_400_000:
+            raise ExchangeError("Exchange contract specification is stale")
+        if any(server_now - tier.source_timestamp_ms > 86_400_000 for tier in tiers):
+            raise ExchangeError("Exchange maintenance tier data is stale")
+        return market, spec, tiers, server_now
+
+
 async def refresh_paper_marks(services: AppServices) -> dict:
     open_positions = services.paper.positions()
     grouped: dict[str, list[dict]] = {}
@@ -142,6 +168,26 @@ async def refresh_paper_marks(services: AppServices) -> dict:
                     if market.bid is None or market.ask is None or market.bid > market.ask:
                         results.append({"position_id": position["position_id"], "result": "MARK_FAILED", "error": "fresh non-crossed bid/ask unavailable"})
                         continue
+                    # Settle each exchange funding event only with the historical mark candle
+                    # whose open timestamp equals the funding minute. Missing mark means pending.
+                    try:
+                        opened = datetime.fromisoformat(position["opened_at"].replace("Z", "+00:00"))
+                        opened_ms = int(opened.timestamp() * 1000)
+                        last_funding_ms = int(position.get("funding_last_time_ms") or opened_ms)
+                        events = await exchange.funding_history(
+                            market, start_ms=last_funding_ms + 1, end_ms=server_now
+                        )
+                        for raw_event in sorted(events, key=lambda item: item.funding_time_ms):
+                            mark_at_funding = await exchange.mark_price_at(market, raw_event.funding_time_ms)
+                            event = FundingEvent(
+                                raw_event.exchange, raw_event.exchange_symbol,
+                                raw_event.funding_time_ms, raw_event.funding_rate,
+                                mark_at_funding, raw_event.source + "+MARK_CANDLE_OPEN_AT_FUNDING_MINUTE"
+                            )
+                            services.paper.apply_funding_event(position["position_id"], event)
+                    except Exception as exc:
+                        # Do not synthesize a funding cashflow; retry from the last settled timestamp.
+                        LOGGER.warning("Funding settlement remains pending for %s: %s", position["symbol"], exc)
                     try:
                         result = services.paper.mark_or_close(position["position_id"], market.last_price, bid=market.bid, ask=market.ask)
                         results.append({"position_id": position["position_id"], "result": result["status"], "reason": result.get("reason")})
@@ -398,15 +444,21 @@ def create_app(config: Settings = settings, database: Database | None = None,
             age_seconds = (datetime.now(timezone.utc) - completed_at.astimezone(timezone.utc)).total_seconds()
             if age_seconds < -60 or age_seconds > services.settings.max_data_age_seconds:
                 raise HTTPException(status_code=409, detail="Candidate scan is stale; run a fresh scan before opening paper")
-            market = await _fresh_market(services, signal.get("exchange"), body.symbol)
+            market, instrument_spec, maintenance_tiers, server_now = await _fresh_derivative_context(
+                services, signal.get("exchange"), body.symbol
+            )
             signal_price = float(signal.get("last_price") or 0)
             if signal_price <= 0: raise HTTPException(status_code=409, detail="Candidate has no valid reference price")
             drift_pct = abs(market.last_price - signal_price) / signal_price * 100
             if drift_pct > services.settings.max_signal_price_drift_pct:
                 raise HTTPException(status_code=409, detail=f"Market moved {drift_pct:.2f}% since signal; candidate invalidated")
             entry = market.ask if signal.get("side") == "LONG" else market.bid
-            return services.paper.open_from_signal(symbol=body.symbol, exchange=market.exchange, side=signal["side"],
-                                                   entry_price=float(entry), atr_abs=float(signal["atr_abs_30m"]))
+            return services.paper.open_from_signal(
+                symbol=body.symbol, exchange=market.exchange, side=signal["side"],
+                entry_price=float(entry), atr_abs=float(signal["atr_abs_30m"]),
+                instrument_spec=instrument_spec, maintenance_tiers=maintenance_tiers,
+                funding_last_time_ms=server_now,
+            )
         except RiskRejected as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ExchangeError as exc:
