@@ -5,6 +5,9 @@ import random
 import time
 from abc import ABC, abstractmethod
 from typing import Any
+
+from decimal import Decimal
+from app.derivatives.models import FundingEvent, FundingSnapshot, InstrumentSpec, MaintenanceTier
 from urllib.parse import urljoin
 
 import aiohttp
@@ -99,6 +102,18 @@ class PublicExchange(ABC):
 
     async def one_ticker(self, market: Market) -> dict[str, float | None]:
         return {"last": market.last_price, "bid": market.bid, "ask": market.ask}
+
+    async def contract_spec(self, market: Market) -> InstrumentSpec:
+        raise ExchangeError(f"{self.name}: contract specification endpoint is not implemented")
+
+    async def maintenance_tiers(self, market: Market, spec: InstrumentSpec) -> list[MaintenanceTier]:
+        raise ExchangeError(f"{self.name}: verified maintenance tiers are unavailable")
+
+    async def funding_snapshot(self, market: Market) -> FundingSnapshot:
+        raise ExchangeError(f"{self.name}: funding snapshot endpoint is not implemented")
+
+    async def funding_history(self, market: Market, *, start_ms: int, end_ms: int) -> list[FundingEvent]:
+        raise ExchangeError(f"{self.name}: historical funding endpoint is not implemented")
 
     @staticmethod
     def validate_series(rows: list[Candle], timeframe: str, now_ms: int, min_bars: int = 55) -> list[Candle]:
