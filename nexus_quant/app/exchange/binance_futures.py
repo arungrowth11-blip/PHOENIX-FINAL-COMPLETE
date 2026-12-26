@@ -118,6 +118,45 @@ class BinanceFuturesPublic(PublicExchange):
                 raise ExchangeError("BINANCE_USDM: historical candles contain duplicate/gapped intervals")
         return result
 
+    async def historical_mark_candles(self, market: Market, timeframe: str, *,
+                                      start_ms: int, end_ms: int) -> list[Candle]:
+        if timeframe not in {"4h", "1h", "30m"} or start_ms <= 0 or end_ms <= start_ms:
+            raise ExchangeError("BINANCE_USDM: invalid historical mark candle range")
+        interval = self.supported_timeframes[timeframe]
+        cursor = start_ms - (start_ms % interval)
+        by_open: dict[int, Candle] = {}
+        for _ in range(1000):
+            if cursor > end_ms:
+                break
+            raw = await self._get("fapi/v1/markPriceKlines", {
+                "symbol": market.exchange_symbol, "interval": timeframe,
+                "startTime": cursor, "endTime": end_ms, "limit": 1500,
+            })
+            if not raw:
+                break
+            for item in raw:
+                try:
+                    open_ms, close_ms = int(item[0]), int(item[6])
+                    if close_ms < end_ms and close_ms < int(time.time()*1000):
+                        by_open[open_ms] = Candle(open_ms, close_ms, float(item[1]), float(item[2]),
+                            float(item[3]), float(item[4]), 0.0, None, True)
+                except (IndexError, TypeError, ValueError) as exc:
+                    raise ExchangeError("BINANCE_USDM: malformed historical mark candle") from exc
+            last = max(int(item[0]) for item in raw)
+            next_cursor = last + interval
+            if next_cursor <= cursor or len(raw) < 1500:
+                break
+            cursor = next_cursor
+        else:
+            raise ExchangeError("BINANCE_USDM: mark-price pagination limit exceeded")
+        result = [by_open[key] for key in sorted(by_open) if start_ms <= key <= end_ms-interval]
+        for left, right in zip(result, result[1:]):
+            if right.open_time_ms-left.open_time_ms != interval:
+                raise ExchangeError("BINANCE_USDM: historical mark series contains a gap")
+        if not result:
+            raise ExchangeError("BINANCE_USDM: historical mark range returned no candles")
+        return result
+
     async def contract_spec(self, market: Market) -> InstrumentSpec:
         payload = await self._get("fapi/v1/exchangeInfo")
         item = next((x for x in payload.get("symbols", []) if x.get("symbol") == market.exchange_symbol), None)
