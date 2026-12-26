@@ -37,7 +37,7 @@ def _ms(text: str) -> int:
 def _profit_factor(trades: list[dict[str, Any]]) -> float | None:
     wins = sum(float(item["net_pnl"]) for item in trades if float(item["net_pnl"]) > 0)
     losses = -sum(float(item["net_pnl"]) for item in trades if float(item["net_pnl"]) < 0)
-    return wins / losses if losses > 0 else (None if wins == 0 else float("inf"))
+    return wins / losses if losses > 0 else None
 
 
 def _metrics(trades: list[dict[str, Any]], start_equity: float, end_equity: float,
@@ -212,7 +212,15 @@ def _simulate_fold(dataset: HistoricalDataset, *, test_start_ms: int, test_end_m
             })
             position = None
         peak = max(peak, equity)
-        curve.append({"time_ms": next_bar.close_time_ms, "equity": equity})
+        marked_equity = equity
+        if position is not None:
+            # Conservative intrabar mark-to-market at the adverse mark-price extreme.
+            adverse_mark = Decimal(str(mark.low if position["side"] == "LONG" else mark.high))
+            direction = Decimal("1") if position["side"] == "LONG" else Decimal("-1")
+            unrealized = direction * (adverse_mark - position["entry_price"]) * position["quantity"] * instrument.base_units_per_contract
+            estimated_close_fee = adverse_mark * position["quantity"] * instrument.base_units_per_contract * fee_rate
+            marked_equity = equity + float(unrealized - estimated_close_fee)
+        curve.append({"time_ms": next_bar.close_time_ms, "equity": marked_equity})
 
     # Close any remaining OOS position at the final completed close; no trade is carried beyond the fold.
     if position is not None:
@@ -312,10 +320,22 @@ def run_walk_forward(dataset: HistoricalDataset, *, training_days: int = 30,
             "Only one isolated position at a time; no portfolio correlation or cross-margin netting.",
             "OOS results are historical simulations, not a guarantee, forecast, or proof of future profitability.",
         ],
-        "combined_oos_metrics": _metrics(all_trades, all_start, combined_end, [
-            {"equity": all_start},
-            *[{"equity": all_start + sum(float(t["net_pnl"]) for t in all_trades[:i+1])}
-              for i in range(len(all_trades))]
-        ]),
+        "combined_oos_metrics": {
+            **_metrics(
+                all_trades,
+                all_start * len(folds),
+                all_start * len(folds) + combined_net,
+                [{"equity": all_start * len(folds)}] + [
+                    {"equity": all_start + sum(float(t["net_pnl"]) for t in fold["trades"][:i+1])}
+                    for fold in folds
+                    for i in range(len(fold["trades"]))
+                ],
+            ),
+            "independent_fold_average_return_pct": (
+                sum(fold["metrics"]["return_pct"] or 0.0 for fold in folds) / len(folds)
+            ),
+            "worst_fold_drawdown_pct": max(fold["metrics"]["max_drawdown_pct"] for fold in folds),
+            "aggregation_basis": "sum of independent fold PnL divided by aggregate starting capital; each fold starts from the same reference equity",
+        },
         "folds": folds,
     }
