@@ -4,6 +4,7 @@ from getpass import getpass
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from app.security.identity import IdentityStore
+from app.db import Database
 
 def main():
     identity=IdentityStore(Path(os.getenv("IDENTITY_DATABASE_PATH","./data/system.sqlite3")),
@@ -23,7 +24,9 @@ def main():
             print("Passwords differ.",file=sys.stderr); return 2
     try: owner=identity.bootstrap_owner(os.getenv("NEXUS_TENANT_NAME","NEXUS Workspace"),email,password)
     except (ValueError,OSError) as exc: print(f"Bootstrap failed: {exc}",file=sys.stderr); return 2
-    identity.tenant_database_path(owner.tenant_id).parent.mkdir(parents=True,exist_ok=True)
+    tenant_db = Database(identity.tenant_database_path(owner.tenant_id))
+    if not tenant_db.healthcheck():
+        print("Initial tenant database failed integrity check.",file=sys.stderr); return 2
     print(f"Created owner {owner.email}; tenant ID {owner.tenant_id}")
     return 0
 if __name__=="__main__": raise SystemExit(main())
