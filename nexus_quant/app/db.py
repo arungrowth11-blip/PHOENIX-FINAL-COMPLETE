@@ -75,7 +75,41 @@ class Database:
                     updated_at TEXT NOT NULL
                 );
             """)
-            # Safe migration from v0.1.0's schema, where exchange_name was NOT NULL.
+            # Idempotent migrations for exchange contract units and funding ledger.
+            position_columns = {row["name"] for row in conn.execute("PRAGMA table_info(paper_positions)")}
+            additions = {
+                "contract_multiplier": "TEXT NOT NULL DEFAULT '1'",
+                "contract_step": "TEXT NOT NULL DEFAULT '0.000001'",
+                "price_tick": "TEXT NOT NULL DEFAULT '0.000001'",
+                "leverage": "TEXT NOT NULL DEFAULT '1'",
+                "maintenance_rate": "TEXT",
+                "maintenance_deduction": "TEXT NOT NULL DEFAULT '0'",
+                "liquidation_price": "TEXT",
+                "instrument_source": "TEXT",
+                "tier_source": "TEXT",
+                "funding_paid": "TEXT NOT NULL DEFAULT '0'",
+                "funding_last_time_ms": "INTEGER",
+            }
+            for name, declaration in additions.items():
+                if name not in position_columns:
+                    conn.execute(f"ALTER TABLE paper_positions ADD COLUMN {name} {declaration}")
+            conn.executescript("""
+                CREATE TABLE IF NOT EXISTS paper_funding_events (
+                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    position_id TEXT NOT NULL,
+                    funding_time_ms INTEGER NOT NULL,
+                    funding_rate TEXT NOT NULL,
+                    mark_price TEXT NOT NULL,
+                    cashflow TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    recorded_at TEXT NOT NULL,
+                    UNIQUE(position_id, funding_time_ms),
+                    FOREIGN KEY(position_id) REFERENCES paper_positions(position_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_paper_funding_position
+                    ON paper_funding_events(position_id, funding_time_ms);
+            """)
+            # Safe migration from the earlier scan schema; no destructive table rebuilds.
             columns = {row["name"] for row in conn.execute("PRAGMA table_info(scans)")}
             if "duration_ms" not in columns:
                 pass
