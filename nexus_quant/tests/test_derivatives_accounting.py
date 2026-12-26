@@ -109,7 +109,7 @@ def test_missing_historical_funding_mark_is_rejected_not_guessed():
 
 
 def test_one_x_long_has_no_positive_liquidation_price_instead_of_a_fabricated_value():
-    item = spec(multiplier="1", minimum="0.001")
+    item = spec(multiplier="1", step="0.001", minimum="0.001")
     position = build_isolated_position(
         spec=item, tiers=tiers(), side="LONG", contracts=D("0.1"),
         entry_price=D("50000"), leverage=D("1"), fee_rate=D("0.0005")
