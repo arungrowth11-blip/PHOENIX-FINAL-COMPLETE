@@ -48,9 +48,14 @@ class BinanceFuturesPublic(PublicExchange):
                 bid = float(book.get("bidPrice", 0) or 0)
                 ask = float(book.get("askPrice", 0) or 0)
                 observed = int(book.get("time") or ticker.get("closeTime") or 0) or None
-                market = Market(self.name, symbol, symbol, item["baseAsset"], "USDT",
-                                float(ticker["quoteVolume"]), float(ticker["lastPrice"]),
-                                bid if bid > 0 else None, ask if ask > 0 else None, observed)
+                market = Market(
+                    self.name, symbol, symbol, item["baseAsset"], "USDT",
+                    float(ticker["quoteVolume"]), float(ticker["lastPrice"]),
+                    bid if bid > 0 else None, ask if ask > 0 else None, observed,
+                    str(ticker["lastPrice"]),
+                    str(book["bidPrice"]) if bid > 0 else None,
+                    str(book["askPrice"]) if ask > 0 else None,
+                )
                 from app.market_data.validation import validate_market
                 markets.append(validate_market(market))
             except (KeyError, TypeError, ValueError):
