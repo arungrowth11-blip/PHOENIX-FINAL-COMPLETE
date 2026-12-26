@@ -285,7 +285,7 @@ def _simulate_fold(dataset: HistoricalDataset, *, test_start_ms: int, test_end_m
                 "notional_usdt": float(position["notional"]),
                 "reason": "MAX_DRAWDOWN_BREACH" if drawdown_lockout else "MAX_DAILY_LOSS_BREACH",
                 "gross_pnl": float(gross), "funding_cashflow": float(position["funding"]),
-                "fees": float(position["fees"] + exit_fee), "net_pnl": float(net),
+                "fees": float(position["fees"]), "net_pnl": float(net),
             })
             position = None
             marked_equity = equity
