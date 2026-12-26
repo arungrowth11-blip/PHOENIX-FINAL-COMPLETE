@@ -90,7 +90,41 @@ class TenantServices:
         return self._services[tenant_id]
 
     def all(self) -> list[AppServices]:
-        return [self.get(tenant_id) for tenant_id in self.identity.tenant_ids()]
+        # One missing/corrupt tenant database must never terminate monitoring for
+        # every other workspace. Do not silently initialise a missing tenant DB.
+        available: list[AppServices] = []
+        for tenant_id in self.identity.tenant_ids():
+            try:
+                path = self.identity.tenant_database_path(tenant_id)
+                if not path.is_file():
+                    LOGGER.error("Tenant database file is missing; tenant monitor skipped")
+                    continue
+                available.append(self.get(tenant_id))
+            except Exception:
+                LOGGER.exception("Tenant database could not be opened; other tenants continue")
+        return available
+
+    def healthcheck(self) -> dict[str, int | bool]:
+        checked = 0
+        unhealthy = 0
+        for tenant_id in self.identity.tenant_ids():
+            checked += 1
+            try:
+                path = self.identity.tenant_database_path(tenant_id)
+                if not path.is_file():
+                    unhealthy += 1
+                    continue
+                # Read-only, non-mutating health check; does not run schema migrations.
+                uri = f"file:{path.as_posix()}?mode=ro"
+                import sqlite3
+                with sqlite3.connect(uri, uri=True, timeout=2) as conn:
+                    result = conn.execute("PRAGMA quick_check").fetchone()
+                if not result or result[0] != "ok":
+                    unhealthy += 1
+            except Exception:
+                unhealthy += 1
+                LOGGER.exception("Tenant database health check failed")
+        return {"checked": checked, "unhealthy": unhealthy, "healthy": unhealthy == 0}
 
 
 def _exchange_key(exchange_name: str | None) -> str:
@@ -395,10 +429,17 @@ def create_app(config: Settings = settings, database: Database | None = None,
     @application.get("/api/health")
     async def health():
         system_ok = identity.healthcheck() if identity else default_db.healthcheck()
-        if not system_ok:
-            raise HTTPException(status_code=503, detail={"status": "degraded", "database": "unavailable", "identity_database": "unavailable"})
+        tenants = tenant_services.healthcheck() if tenant_services else {"checked": 0, "unhealthy": 0, "healthy": True}
+        if not system_ok or not tenants["healthy"]:
+            raise HTTPException(status_code=503, detail={
+                "status": "degraded",
+                "database": "unavailable" if not system_ok or not tenants["healthy"] else "ok",
+                "identity_database": "ok" if system_ok and identity else ("disabled" if not identity else "unavailable"),
+                "tenant_databases": tenants,
+            })
         return {"status": "ok", "app": config.app_name, "version": "0.3.0",
                 "identity_database": "ok" if identity else "disabled",
+                "tenant_databases": tenants,
                 "execution_mode": "PAPER_ONLY", "live_trading": False,
                 "exchange_order_routes": False, "remote_access": bool(config.auth_enabled and config.cookie_secure and config.trusted_proxy_tls)}
 
