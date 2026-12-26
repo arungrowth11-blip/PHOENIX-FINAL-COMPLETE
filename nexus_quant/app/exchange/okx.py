@@ -137,6 +137,19 @@ class OKXSwapPublic(PublicExchange):
             "OKX_V5_PUBLIC_FUNDING_RATE_AND_MARK_PRICE"
         )
 
+
+    async def mark_price_at(self, market: Market, timestamp_ms: int) -> Decimal:
+        minute_open = timestamp_ms - (timestamp_ms % 60_000)
+        payload = await self._get("api/v5/market/history-mark-price-candles", {
+            "instId": market.exchange_symbol, "bar": "1m",
+            "after": str(minute_open - 1), "before": str(minute_open + 60_000), "limit": "100"
+        })
+        rows = payload.get("data", [])
+        row = next((x for x in rows if int(x[0]) == minute_open), None)
+        if not row:
+            raise ExchangeError("OKX_LINEAR_SWAP: no historical mark-price candle at funding minute")
+        return Decimal(str(row[1]))
+
     async def funding_history(self, market: Market, *, start_ms: int, end_ms: int) -> list[FundingEvent]:
         if start_ms <= 0 or end_ms < start_ms:
             raise ExchangeError("OKX_LINEAR_SWAP: invalid funding history range")
