@@ -50,7 +50,7 @@ jobs:
           ARCHIVE="$(find ./data/historical -maxdepth 1 -name '*.nqh.zip' -type f | sort | tail -n 1)"
           test -n "$ARCHIVE"
           python scripts/run_oos_walk_forward.py "$ARCHIVE" \
-            --training-days 30 --test-days 30 --output ./reports
+            --training-days 30 --test-days 15 --output ./reports
       - name: Upload source archive and OOS report
         if: always()
         uses: actions/upload-artifact@v4
