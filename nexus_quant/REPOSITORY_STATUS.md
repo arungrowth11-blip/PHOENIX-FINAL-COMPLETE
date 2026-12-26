@@ -1,10 +1,30 @@
-# NEXUS QUANT 0.2.1 — repository integration record
+# NEXUS QUANT 0.2.2 — verification record
 
-- Integrated as a single isolated application package under `nexus_quant/`.
-- Source archive is the canonical payload for this commit; it contains 62 entries and excludes generated SQLite state, Python bytecode, and test caches.
-- The PHOENIX backup branch, PHOENIX development branch, existing draft PR #2, and default `main` branch are left untouched.
-- Local verification on 2026-12-26: Python 3.13.5, `pytest -q`: 38 passed.
-- Source/package checks: source manifest and package metadata reviewed; source scan found no embedded API keys or private-key blocks.
-- GitHub Actions: a path-scoped CI workflow has been added. It runs the test suite and builds the package on Python 3.11, 3.12, and 3.13; CI results are pending the GitHub run.
-- No live exchange connection, production deployment, or profitability has been claimed. The runtime used for local tests did not establish direct public exchange connectivity.
-- Execution boundary: paper only; no real order pathway. Do not enable live trading in this release.
+Date: 2026-12-26
+
+## Local build evidence
+
+- Python test suite: 44 passed.
+- Python compile check: passed.
+- Offline wheel build: passed.
+- Wheel installation and import smoke: passed.
+- ASGI health/dashboard/state/positions smoke checks: passed.
+- Remote-bind security guard: passed.
+- Source ZIP SHA-256: `94d2518c782c1a0c0eafb025693ce11c48713a2035d0be513b19a038471a1163`.
+- Wheel SHA-256: `56028e392c3aa25e44e740114a2c4dbb0ca7a811bc0a9c7bcddc8107af676f7e`.
+
+## PHOENIX reuse
+
+Only suitable reliability concepts were ported: persistent peak-to-equity drawdown hard stop and exchange circuit breaker after three consecutive failures with a 300-second cooldown. NEXUS's SQLite paper ledger was retained because the older PHOENIX paper broker was in-memory and weaker for restart-safe accounting.
+
+## Repository status
+
+The branch is isolated from `main`, the PHOENIX backup branch and the older development branch. The manual archive transfer did not pass byte-exact SHA verification; its fragments and invalid CI workflow were removed. The 0.2.2 source bundle is supplied as a separate verified artifact, not as executable code in this repository. GitHub CI and PR checks are pending, not passed.
+
+## External/runtime limitations
+
+Outbound DNS/network access in the local test environment prevented live exchange endpoint verification. No deployment host was provisioned. Authentication/RBAC/TLS and tenant isolation for remote multi-user use are not implemented. No live order execution is available or enabled.
+
+## Safety
+
+Paper-only. Never enable live orders from this release. A candidate signal is not evidence of edge or future profitability.
