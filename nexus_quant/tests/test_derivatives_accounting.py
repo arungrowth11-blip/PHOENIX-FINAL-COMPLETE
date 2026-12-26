@@ -83,7 +83,7 @@ def test_long_and_short_isolated_liquidation_prices_are_finite_and_opposite_side
     short = liquidation_price(side="SHORT", spec=item, contracts=D("0.1"),
                               entry_price=D("50000"), initial_margin=D("500"),
                               maintenance_rate=D("0.005"), estimated_exit_fee_rate=D("0.0005"))
-    assert long is None  # At 1x long isolated margin there is no positive-price liquidation threshold.
+    assert D("1") < long < D("50000")
     assert short > D("50000")
 
 
@@ -106,3 +106,12 @@ def test_missing_historical_funding_mark_is_rejected_not_guessed():
     with pytest.raises(DerivativeAccountingError, match="no mark price"):
         apply_funding_events(side="LONG", spec=item, contracts=D("10"),
                               events=events, after_ms=1000, through_ms=3000)
+
+
+def test_one_x_long_has_no_positive_liquidation_price_instead_of_a_fabricated_value():
+    item = spec(multiplier="1", minimum="0.001")
+    position = build_isolated_position(
+        spec=item, tiers=tiers(), side="LONG", contracts=D("0.1"),
+        entry_price=D("50000"), leverage=D("1"), fee_rate=D("0.0005")
+    )
+    assert position.liquidation_price is None
