@@ -226,7 +226,7 @@ def load_archive(path: Path) -> HistoricalDataset:
                     raise HistoricalDataError(f"{timeframe} historical data has a gap/duplicate")
             if rows[0].open_time_ms != int(manifest["start_ms"]):
                 raise HistoricalDataError(f"{timeframe} history does not start at the exact declared collection boundary")
-            expected_last_open = ((int(manifest["end_ms"]) - 1) // interval_ms) * interval_ms
+            expected_last_open = (int(manifest["end_ms"]) // interval_ms) * interval_ms - interval_ms
             expected_last_close = expected_last_open + interval_ms - 1
             if rows[-1].close_time_ms != expected_last_close:
                 raise HistoricalDataError(
