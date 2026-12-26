@@ -202,6 +202,14 @@ def load_archive(path: Path) -> HistoricalDataset:
     funding_times = [item.funding_time_ms for item in funding]
     if funding_times != sorted(set(funding_times)):
         raise HistoricalDataError("Funding events are duplicated or not chronologically ordered")
+    if funding_times:
+        max_funding_gap_ms = 12 * 60 * 60 * 1000
+        if funding_times[0] - int(manifest["start_ms"]) > max_funding_gap_ms:
+            raise HistoricalDataError("Funding history starts more than 12 hours after the declared data boundary")
+        if int(manifest["end_ms"]) - funding_times[-1] > max_funding_gap_ms:
+            raise HistoricalDataError("Funding history ends more than 12 hours before the declared data boundary")
+        if any(right - left > max_funding_gap_ms for left, right in zip(funding_times, funding_times[1:])):
+            raise HistoricalDataError("Funding history has a gap exceeding 12 hours; complete settlements cannot be assumed")
     if any(ts % 60_000 for ts in funding_times):
         raise HistoricalDataError("Funding timestamp is not aligned to the exact 1m mark candle")
     if any(not (int(manifest["start_ms"]) <= ts <= int(manifest["end_ms"])) for ts in funding_times):
@@ -216,8 +224,10 @@ def load_archive(path: Path) -> HistoricalDataset:
             for left, right in zip(rows, rows[1:]):
                 if right.open_time_ms - left.open_time_ms != interval_ms:
                     raise HistoricalDataError(f"{timeframe} historical data has a gap/duplicate")
-            if rows[0].open_time_ms < int(manifest["start_ms"]) or rows[-1].close_time_ms >= int(manifest["end_ms"]):
-                raise HistoricalDataError(f"{timeframe} candles escape the declared collection window")
+            if rows[0].open_time_ms != int(manifest["start_ms"]):
+                raise HistoricalDataError(f"{timeframe} history does not start at the exact declared collection boundary")
+            if rows[-1].close_time_ms != int(manifest["end_ms"]) - 1:
+                raise HistoricalDataError(f"{timeframe} history does not reach the latest completed candle at the collection boundary")
             validate_candles(rows, timeframe, int(manifest["end_ms"]), min_bars=60, max_missing_bars=0)
         if len(mark_candles) != len(candles["30m"]):
             raise HistoricalDataError("Historical 30m traded and mark-price bar counts differ")
