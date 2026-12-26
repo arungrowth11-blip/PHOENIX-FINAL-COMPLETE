@@ -91,7 +91,7 @@ def test_daily_loss_limit_scales_from_persisted_utc_day_equity(tmp_path):
     portfolio = PaperPortfolio(database, config)
     today = datetime.now(timezone.utc).date().isoformat()
     with database.connect() as conn:
-        conn.execute("UPDATE paper_daily_snapshots SET starting_equity=? WHERE day_utc=?", (20000, today))
+        conn.execute("UPDATE paper_daily_snapshots SET starting_equity=?,starting_equity_exact=? WHERE day_utc=?", (20000, "20000", today))
     snapshot = portfolio.account()
     assert snapshot["daily_start_equity"] == pytest.approx(20000)
     assert snapshot["daily_loss_limit_usdt"] == pytest.approx(100)
