@@ -114,7 +114,7 @@ networks:
     driver: bridge
   backend:
     driver: bridge
-    internal: true
+    # App needs outbound TLS to exchange public-data APIs; no app host port is published.
     ipam:
       config:
         - subnet: 172.30.0.0/24
