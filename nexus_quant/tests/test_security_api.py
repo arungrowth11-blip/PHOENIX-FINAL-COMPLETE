@@ -16,6 +16,7 @@ def secure_settings(tmp_path):
         trusted_proxy_tls=True,
         trusted_proxy_ips="127.0.0.1",
         session_secret="test-only-secret-value-with-more-than-32-characters",
+        require_verified_derivative_tiers=True,
         identity_database_path=tmp_path / "system.sqlite3",
         tenant_data_dir=tmp_path / "tenants",
         database_path=tmp_path / "unused-default.sqlite3",
