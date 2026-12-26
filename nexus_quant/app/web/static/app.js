@@ -26,9 +26,21 @@ function renderReport(report) {
   document.querySelectorAll('.paper-open').forEach(button => button.addEventListener('click', () => openPaper(button.dataset.symbol, button)));
   loadPaper();
 }
-async function jsonRequest(url, options) {
-  const response = await fetch(url, options);
+function cookieValue(name) {
+  const prefix = name + '=';
+  const item = document.cookie.split(';').map(x => x.trim()).find(x => x.startsWith(prefix));
+  return item ? decodeURIComponent(item.slice(prefix.length)) : '';
+}
+async function jsonRequest(url, options = {}) {
+  const method = String(options.method || 'GET').toUpperCase();
+  const headers = {...(options.headers || {})};
+  if (!['GET','HEAD','OPTIONS'].includes(method)) {
+    const csrf = cookieValue('nexus_csrf');
+    if (csrf) headers['X-CSRF-Token'] = csrf;
+  }
+  const response = await fetch(url, {...options, method, headers, credentials:'same-origin'});
   const data = await response.json();
+  if (response.status === 401) { window.location.assign('/'); throw new Error('Session expired; please sign in again.'); }
   if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
   return data;
 }
@@ -95,3 +107,9 @@ $('paper-refresh').addEventListener('click', async () => {
   finally { button.disabled = false; }
 });
 loadState();
+
+const logoutButton = document.getElementById('logout-button');
+logoutButton?.addEventListener('click', async () => {
+  try { await jsonRequest('/auth/logout', {method:'POST'}); window.location.replace('/'); }
+  catch (error) { alert(error.message); }
+});
