@@ -56,6 +56,12 @@ class CreateUserRequest(BaseModel):
     role: str = Field(pattern=r"^(viewer|operator|admin)$")
 
 
+class ProvisionTenantRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    owner_email: str = Field(min_length=3, max_length=254)
+    owner_password: str = Field(min_length=12, max_length=256)
+
+
 class AppServices:
     def __init__(self, config: Settings, database: Database,
                  exchange_factory: Callable[[str, Settings], PublicExchange]):
@@ -399,11 +405,10 @@ def create_app(config: Settings = settings, database: Database | None = None,
         return await refresh_paper_marks(request_services(request))
 
     @application.post("/api/platform/tenants")
-    async def provision_tenant(body: CreateUserRequest, request: Request):
+    async def provision_tenant(body: ProvisionTenantRequest, request: Request):
         if not identity: raise HTTPException(status_code=404, detail="Identity is disabled")
-        tenant_name = (request.query_params.get("name") or "NEXUS Workspace")[:120]
         try:
-            owner = identity.provision_tenant(request.state.principal, tenant_name, body.email, body.password)
+            owner = identity.provision_tenant(request.state.principal, body.name, body.owner_email, body.owner_password)
         except (ValueError, AuthorizationError) as exc:
             raise HTTPException(status_code=403 if isinstance(exc, AuthorizationError) else 400, detail=str(exc)) from exc
         # Materialize the new tenant's isolated database before returning the owner credentials.
