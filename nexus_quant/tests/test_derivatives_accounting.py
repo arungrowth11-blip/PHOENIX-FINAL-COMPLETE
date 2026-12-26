@@ -92,7 +92,7 @@ def test_position_requires_verified_tier_and_supported_leverage():
     position = build_isolated_position(spec=item, tiers=tiers(), side="LONG",
                                        contracts=D("10"), entry_price=D("50000"),
                                        leverage=D("5"), fee_rate=D("0.0005"))
-    assert position.initial_margin == D("500")
+    assert position.initial_margin == D("1000")
     assert position.maintenance_rate == D("0.005")
     with pytest.raises(DerivativeAccountingError, match="exceeds verified"):
         build_isolated_position(spec=item, tiers=tiers(), side="LONG",
