@@ -92,7 +92,7 @@ class OKXSwapPublic(PublicExchange):
             minimum = Decimal(str(item["minSz"]))
             tick = Decimal(str(item["tickSz"]))
             max_leverage = Decimal(str(item["lever"])) if item.get("lever") else None
-            minimum_notional = minimum * ct_val * Decimal(str(market.last_price))
+            minimum_notional = Decimal("0")  # OKX specifies derivative minimum size in contracts (minSz).
             return InstrumentSpec(
                 self.name, market.exchange_symbol, market.symbol, "linear", "USDT", ct_val,
                 tick, lot, minimum, minimum_notional, None, max_leverage, None,
