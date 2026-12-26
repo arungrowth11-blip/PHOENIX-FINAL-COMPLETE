@@ -78,7 +78,7 @@ def test_funding_event_replay_is_chronological_and_deduplicated():
 def test_long_and_short_isolated_liquidation_prices_are_finite_and_opposite_sides():
     item = spec(multiplier="1", minimum="0.001")
     long = liquidation_price(side="LONG", spec=item, contracts=D("0.1"),
-                             entry_price=D("50000"), initial_margin=D("5000"),
+                             entry_price=D("50000"), initial_margin=D("500"),
                              maintenance_rate=D("0.005"), estimated_exit_fee_rate=D("0.0005"))
     short = liquidation_price(side="SHORT", spec=item, contracts=D("0.1"),
                               entry_price=D("50000"), initial_margin=D("5000"),
