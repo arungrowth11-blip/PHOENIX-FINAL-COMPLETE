@@ -1,0 +1,14 @@
+.git
+.venv
+__pycache__
+.pytest_cache
+.env
+.env.production
+secrets
+data
+backups
+dist
+build
+*.sqlite3
+*.db
+*.pyc
