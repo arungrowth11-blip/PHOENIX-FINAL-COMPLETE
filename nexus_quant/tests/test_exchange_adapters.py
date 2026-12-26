@@ -70,6 +70,9 @@ async def test_exchange_adapter_normalizes_usdt_perpetual_and_closed_candles(fac
     assert markets[0].bid == 49999
     assert markets[0].ask == 50001
     assert markets[0].observed_at_ms == 1798243200000
+    assert markets[0].last_price_exact == "50000"
+    assert markets[0].bid_exact == "49999"
+    assert markets[0].ask_exact == "50001"
     rows = await adapter.candles(markets[0], "4h", 60, fixed_server_time)
     assert len(rows) == 60
     assert rows[-1].close == 50050
