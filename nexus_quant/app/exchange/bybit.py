@@ -170,6 +170,19 @@ class BybitLinearPublic(PublicExchange):
             "BYBIT_V5_TICKER_AND_FUNDING_HISTORY"
         )
 
+
+    async def mark_price_at(self, market: Market, timestamp_ms: int) -> Decimal:
+        minute_open = timestamp_ms - (timestamp_ms % 60_000)
+        payload = await self._get("v5/market/mark-price-kline", {
+            "category": "linear", "symbol": market.exchange_symbol, "interval": "1",
+            "start": minute_open, "end": minute_open + 59_999
+        })
+        rows = payload.get("result", {}).get("list", [])
+        row = next((x for x in rows if int(x[0]) == minute_open), None)
+        if not row:
+            raise ExchangeError("BYBIT_LINEAR: no mark-price candle at funding minute")
+        return Decimal(str(row[1]))
+
     async def funding_history(self, market: Market, *, start_ms: int, end_ms: int) -> list[FundingEvent]:
         if start_ms <= 0 or end_ms < start_ms:
             raise ExchangeError("BYBIT_LINEAR: invalid funding history range")
