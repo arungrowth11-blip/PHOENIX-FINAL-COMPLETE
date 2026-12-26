@@ -61,3 +61,6 @@ Both commands use the application adapters and real public exchange endpoints. T
 ## Known limitations
 
 Funding cashflows, maintenance margin, liquidation, exchange quantity/price filters, maker/taker fee tiers, partial fills, order-book impact, authentication/RBAC and remote multi-user operation are not implemented. This is a paper research application, not a production live trading system. Profitability has not been established.
+## External gate semantics
+
+The GitHub public-data/paper E2E workflow preserves diagnostic exit codes (`pipefail`). A venue returning a geo-restriction, access-denied response, timeout, invalid instrument or unusable candle series is a failed gate—not a skip and not replaced with test data. The strict release gate requires every configured venue to validate and complete its own real-data scan. A local paper account is initialized per venue; the scan never creates a paper or live order.
