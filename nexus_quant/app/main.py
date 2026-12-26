@@ -465,4 +465,4 @@ services = app.state.services
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("app.main:app", host=settings.host, port=settings.port, reload=False,
-                proxy_headers=settings.trusted_proxy_tls, forwarded_allow_ips="127.0.0.1")
+                proxy_headers=settings.trusted_proxy_tls, forwarded_allow_ips=settings.trusted_proxy_ips)
