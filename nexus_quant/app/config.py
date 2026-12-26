@@ -73,7 +73,7 @@ class Settings:
     backup_enabled: bool = _bool("BACKUP_ENABLED", False)
     backup_interval_seconds: int = _int("BACKUP_INTERVAL_SECONDS", 86400, 3600, 604800)
     metrics_enabled: bool = _bool("METRICS_ENABLED", True)
-    require_verified_derivative_tiers: bool = _bool("REQUIRE_VERIFIED_DERIVATIVE_TIERS", True)
+    require_verified_derivative_tiers: bool = _bool("REQUIRE_VERIFIED_DERIVATIVE_TIERS", False)
     binance_api_key: str = os.getenv("BINANCE_API_KEY", "")
     binance_api_secret: str = os.getenv("BINANCE_API_SECRET", "")
 
