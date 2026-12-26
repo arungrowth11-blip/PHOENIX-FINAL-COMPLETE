@@ -169,3 +169,38 @@ def test_exact_decimal_prices_quantity_funding_and_pnl_survive_sqlite_round_trip
     assert closed["account"]["realized_pnl_exact"]==str(
         Decimal(closed["account"]["realized_pnl_exact"])
     )
+
+
+def test_liquidation_trigger_uses_mark_price_while_exit_fill_uses_bid_ask(tmp_path):
+    config=replace(Settings(),paper_equity_usdt=10000,paper_max_leverage=5,
+                   require_verified_derivative_tiers=True)
+    database=Database(tmp_path/"mark-liquidation.sqlite3")
+    portfolio=PaperPortfolio(database,config)
+    opened=portfolio.open_from_signal(
+        symbol="BTCUSDT",exchange="OKX_LINEAR_SWAP",side="LONG",
+        entry_price=50000,atr_abs=100,instrument_spec=verified_spec(),
+        maintenance_tiers=verified_tiers(),funding_last_time_ms=1_800_000_000_000,
+    )
+    position=opened["position"]
+    liquidation=Decimal(position["liquidation_price"])
+    # Keep stop/target away from the test quote so only the mark-triggered
+    # liquidation condition can close the position.
+    with database.connect() as conn:
+        conn.execute(
+            "UPDATE paper_positions SET stop_price=?,stop_price_exact=?,target_price=?,target_price_exact=? WHERE position_id=?",
+            (float(liquidation-Decimal("1000")),str(liquidation-Decimal("1000")),
+             float(liquidation+Decimal("1000")),str(liquidation+Decimal("1000")),
+             position["position_id"]),
+        )
+    executable_bid=liquidation+Decimal("10")
+    result=portfolio.mark_or_close(
+        position["position_id"],float(executable_bid),
+        bid=float(executable_bid),ask=float(executable_bid+Decimal("1")),
+        market_price_exact=str(executable_bid),bid_exact=str(executable_bid),
+        ask_exact=str(executable_bid+Decimal("1")),
+        mark_price_exact=str(liquidation-Decimal("1")),
+    )
+    assert result["status"]=="CLOSED"
+    assert result["reason"]=="LIQUIDATION_TRIGGERED"
+    # Trigger came from mark below liquidation; exit was executed from the bid side.
+    assert Decimal(result["position"]["exit_price_exact"]) > liquidation
