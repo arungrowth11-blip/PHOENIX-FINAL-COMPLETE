@@ -24,7 +24,7 @@ class LinearPosition:
     funding_cashflow: Decimal
     maintenance_rate: Decimal
     maintenance_deduction: Decimal
-    liquidation_price: Decimal
+    liquidation_price: Decimal | None
 
 
 def _side_sign(side: str) -> Decimal:
@@ -168,11 +168,18 @@ def build_isolated_position(*, spec: InstrumentSpec, tiers: Iterable[Maintenance
         raise DerivativeAccountingError("requested leverage exceeds verified exchange tier/instrument limit")
     margin = notional / lev
     entry_fee = notional * fees
-    liq = liquidation_price(side=side, spec=spec, contracts=qty, entry_price=price,
-                            initial_margin=margin, maintenance_rate=tier.maintenance_rate,
-                            maintenance_deduction=tier.maintenance_deduction,
-                            accrued_funding=D(funding_cashflow_accrued, "funding_cashflow_accrued"),
-                            estimated_exit_fee_rate=fees)
+    try:
+        liq = liquidation_price(side=side, spec=spec, contracts=qty, entry_price=price,
+                                initial_margin=margin, maintenance_rate=tier.maintenance_rate,
+                                maintenance_deduction=tier.maintenance_deduction,
+                                accrued_funding=D(funding_cashflow_accrued, "funding_cashflow_accrued"),
+                                estimated_exit_fee_rate=fees)
+    except DerivativeAccountingError as exc:
+        # At 1x isolated margin a long may have no positive-price liquidation
+        # threshold; persist NULL rather than invent a positive liquidation price.
+        if "non-positive" not in str(exc):
+            raise
+        liq = None
     return LinearPosition(spec.exchange, spec.exchange_symbol, side, qty, price, lev, margin,
                           entry_fee, D(funding_cashflow_accrued, "funding_cashflow_accrued"),
                           tier.maintenance_rate, tier.maintenance_deduction, liq)
