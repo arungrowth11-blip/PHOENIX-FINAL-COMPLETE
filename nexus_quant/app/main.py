@@ -346,7 +346,7 @@ def create_app(config: Settings = settings, database: Database | None = None,
     async def health():
         system_ok = identity.healthcheck() if identity else default_db.healthcheck()
         if not system_ok:
-            raise HTTPException(status_code=503, detail={"status": "degraded", "identity_database": "unavailable"})
+            raise HTTPException(status_code=503, detail={"status": "degraded", "database": "unavailable", "identity_database": "unavailable"})
         return {"status": "ok", "app": config.app_name, "version": "0.3.0",
                 "identity_database": "ok" if identity else "disabled",
                 "execution_mode": "PAPER_ONLY", "live_trading": False,
