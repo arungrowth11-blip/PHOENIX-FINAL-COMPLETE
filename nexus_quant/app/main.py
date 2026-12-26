@@ -166,10 +166,11 @@ def create_app(config: Settings = settings, database: Database | None = None,
         if not config.cookie_secure or not config.trusted_proxy_tls:
             raise RuntimeError("Production authentication requires secure cookies and a trusted TLS reverse proxy")
 
-    default_db = database or Database(config.database_path)
-    default_services = AppServices(config, default_db, exchange_factory)
     identity = IdentityStore(config.identity_database_path, config.tenant_data_dir,
                              session_ttl_hours=config.session_ttl_hours, pepper=config.session_secret) if config.auth_enabled else None
+    # In multi-tenant mode there is deliberately no shared/default trading database.
+    default_db = None if identity else (database or Database(config.database_path))
+    default_services = None if identity else AppServices(config, default_db, exchange_factory)
     tenant_services = TenantServices(identity, config, exchange_factory) if identity else None
 
     def request_services(request: Request) -> AppServices:
