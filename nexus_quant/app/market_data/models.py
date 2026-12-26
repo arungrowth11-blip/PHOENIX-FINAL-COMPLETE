@@ -16,6 +16,9 @@ class Market:
     bid: float | None = None
     ask: float | None = None
     observed_at_ms: int | None = None
+    last_price_exact: str | None = None
+    bid_exact: str | None = None
+    ask_exact: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
