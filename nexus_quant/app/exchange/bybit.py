@@ -220,7 +220,9 @@ class BybitLinearPublic(PublicExchange):
 
 
     async def mark_price_at(self, market: Market, timestamp_ms: int) -> Decimal:
-        minute_open = timestamp_ms - (timestamp_ms % 60_000)
+        if timestamp_ms % 60_000:
+            raise ExchangeError("BYBIT_LINEAR: funding timestamp is not aligned to a one-minute mark candle")
+        minute_open = timestamp_ms
         payload = await self._get("v5/market/mark-price-kline", {
             "category": "linear", "symbol": market.exchange_symbol, "interval": "1",
             "start": minute_open, "end": minute_open + 59_999
