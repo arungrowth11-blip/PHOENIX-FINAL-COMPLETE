@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import time
+import asyncio
+import aiohttp
 import os
 import hmac
 import hashlib
