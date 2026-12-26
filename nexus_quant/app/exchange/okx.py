@@ -86,7 +86,7 @@ class OKXSwapPublic(PublicExchange):
                 break
             payload = await self._get("api/v5/market/history-candles", {
                 "instId": market.exchange_symbol, "bar": mapping[timeframe],
-                "after": str(cursor_after), "limit": "300",
+                "after": str(cursor_after), "limit": "100",
             })
             raw = payload.get("data", [])
             if not raw:
@@ -233,7 +233,7 @@ class OKXSwapPublic(PublicExchange):
         minute_open = timestamp_ms
         payload = await self._get("api/v5/market/history-mark-price-candles", {
             "instId": market.exchange_symbol, "bar": "1m",
-            "after": str(minute_open - 1), "before": str(minute_open + 60_000), "limit": "100"
+            "after": str(minute_open + 1), "limit": "100"
         })
         rows = payload.get("data", [])
         row = next((x for x in rows if int(x[0]) == minute_open), None)
