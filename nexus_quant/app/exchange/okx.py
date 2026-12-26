@@ -187,7 +187,9 @@ class OKXSwapPublic(PublicExchange):
 
 
     async def mark_price_at(self, market: Market, timestamp_ms: int) -> Decimal:
-        minute_open = timestamp_ms - (timestamp_ms % 60_000)
+        if timestamp_ms % 60_000:
+            raise ExchangeError("OKX_LINEAR_SWAP: funding timestamp is not aligned to a one-minute mark candle")
+        minute_open = timestamp_ms
         payload = await self._get("api/v5/market/history-mark-price-candles", {
             "instId": market.exchange_symbol, "bar": "1m",
             "after": str(minute_open - 1), "before": str(minute_open + 60_000), "limit": "100"
