@@ -162,7 +162,7 @@ def test_health_endpoint_reports_v022_and_paper_only(tmp_path):
         response = client.get("/api/health")
     assert response.status_code == 200
     payload = response.json()
-    assert payload["version"] == "0.2.2"
+    assert payload["version"] == "0.3.0"
     assert payload["execution_mode"] == "PAPER_ONLY"
     assert payload["live_trading"] is False
     assert payload["exchange_order_routes"] is False
