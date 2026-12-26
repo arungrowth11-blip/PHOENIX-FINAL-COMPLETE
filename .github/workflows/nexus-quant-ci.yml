@@ -34,11 +34,12 @@ jobs:
           cache: pip
       - name: Unpack NEXUS QUANT source
         run: |
-          unzip -q nexus_quant/NEXUS_QUANT_SOURCE_0.2.1.zip -d "$RUNNER_TEMP"
-          test -f "$RUNNER_TEMP/nexus_quant/nexus_quant/pyproject.toml"
+          mkdir -p "$RUNNER_TEMP/nexus_bundle"
+          tar -xzf nexus_quant/NEXUS_QUANT_SOURCE_0.2.1.tar.gz -C "$RUNNER_TEMP/nexus_bundle"
+          test -f "$RUNNER_TEMP/nexus_bundle/nexus_quant/pyproject.toml"
       - name: Install, test and build
         run: |
-          cd "$RUNNER_TEMP/nexus_quant/nexus_quant"
+          cd "$RUNNER_TEMP/nexus_bundle/nexus_quant"
           python -m pip install --upgrade pip
           python -m pip install -e '.[dev]' build
           pytest -q
