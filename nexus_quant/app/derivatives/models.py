@@ -68,8 +68,11 @@ class MaintenanceTier:
     maximum_leverage: Decimal
     source_timestamp_ms: int
     source: str
+    maximum_contracts: Decimal | None = None
 
     def __post_init__(self):
+        if self.maximum_contracts is not None and D(self.maximum_contracts, "maximum_contracts") <= 0:
+            raise ValueError("maximum_contracts must be positive")
         if D(self.maximum_notional, "maximum_notional") <= 0:
             raise ValueError("tier maximum_notional must be positive")
         if not (Decimal("0") < D(self.maintenance_rate, "maintenance_rate") < Decimal("1")):
