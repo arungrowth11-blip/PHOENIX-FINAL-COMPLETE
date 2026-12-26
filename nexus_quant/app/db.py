@@ -78,6 +78,8 @@ class Database:
             # Idempotent migrations for exchange contract units and funding ledger.
             position_columns = {row["name"] for row in conn.execute("PRAGMA table_info(paper_positions)")}
             additions = {
+                "exchange_symbol": "TEXT",
+                "risk_at_open": "REAL NOT NULL DEFAULT 0",
                 "contract_multiplier": "TEXT NOT NULL DEFAULT '1'",
                 "contract_step": "TEXT NOT NULL DEFAULT '0.000001'",
                 "price_tick": "TEXT NOT NULL DEFAULT '0.000001'",
