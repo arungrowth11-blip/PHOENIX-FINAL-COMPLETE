@@ -212,6 +212,13 @@ async def refresh_paper_marks(services: AppServices) -> dict:
                     if market.bid is None or market.ask is None or market.bid > market.ask:
                         results.append({"position_id": position["position_id"], "result": "MARK_FAILED", "error": "fresh non-crossed bid/ask unavailable"})
                         continue
+                    # Current mark price is a separate exchange field; liquidation and unrealised PnL
+                    # must not use last trade or the executable bid/ask quote.
+                    funding_snapshot = await exchange.funding_snapshot(market)
+                    mark_age_ms = server_now - funding_snapshot.source_timestamp_ms
+                    if mark_age_ms < -60_000 or mark_age_ms > services.settings.max_data_age_seconds * 1000:
+                        results.append({"position_id": position["position_id"], "result": "MARK_FAILED", "error": "exchange mark price is stale"})
+                        continue
                     # Settle each exchange funding event only with the historical mark candle
                     # whose open timestamp equals the funding minute. Missing mark means pending.
                     try:
@@ -237,6 +244,7 @@ async def refresh_paper_marks(services: AppServices) -> dict:
                             position["position_id"], market.last_price, bid=market.bid, ask=market.ask,
                             market_price_exact=market.last_price_exact,
                             bid_exact=market.bid_exact, ask_exact=market.ask_exact,
+                            mark_price_exact=str(funding_snapshot.mark_price),
                         )
                         results.append({"position_id": position["position_id"], "result": result["status"], "reason": result.get("reason")})
                     except RiskRejected as exc:
