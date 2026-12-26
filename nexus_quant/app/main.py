@@ -224,7 +224,11 @@ async def refresh_paper_marks(services: AppServices) -> dict:
                         # Do not synthesize a funding cashflow; retry from the last settled timestamp.
                         LOGGER.warning("Funding settlement remains pending for %s: %s", position["symbol"], exc)
                     try:
-                        result = services.paper.mark_or_close(position["position_id"], market.last_price, bid=market.bid, ask=market.ask)
+                        result = services.paper.mark_or_close(
+                            position["position_id"], market.last_price, bid=market.bid, ask=market.ask,
+                            market_price_exact=market.last_price_exact,
+                            bid_exact=market.bid_exact, ask_exact=market.ask_exact,
+                        )
                         results.append({"position_id": position["position_id"], "result": result["status"], "reason": result.get("reason")})
                     except RiskRejected as exc:
                         results.append({"position_id": position["position_id"], "result": "MARK_FAILED", "error": str(exc)})
@@ -502,10 +506,14 @@ def create_app(config: Settings = settings, database: Database | None = None,
             drift_pct = abs(market.last_price - signal_price) / signal_price * 100
             if drift_pct > services.settings.max_signal_price_drift_pct:
                 raise HTTPException(status_code=409, detail=f"Market moved {drift_pct:.2f}% since signal; candidate invalidated")
-            entry = market.ask if signal.get("side") == "LONG" else market.bid
+            if signal.get("side") == "LONG":
+                entry, entry_exact = market.ask, market.ask_exact
+            else:
+                entry, entry_exact = market.bid, market.bid_exact
             return services.paper.open_from_signal(
                 symbol=body.symbol, exchange=market.exchange, side=signal["side"],
                 entry_price=float(entry), atr_abs=float(signal["atr_abs_30m"]),
+                entry_price_exact=entry_exact,
                 instrument_spec=instrument_spec, maintenance_tiers=maintenance_tiers,
                 funding_last_time_ms=server_now,
             )
@@ -523,7 +531,10 @@ def create_app(config: Settings = settings, database: Database | None = None,
         try:
             market = await _fresh_market(services, position["exchange_name"], position["symbol"])
             reference = market.bid if position["side"] == "LONG" else market.ask
-            return services.paper.close_position(position_id, float(reference))
+            reference_exact = market.bid_exact if position["side"] == "LONG" else market.ask_exact
+            return services.paper.close_position(
+                position_id, float(reference), exit_reference_exact=reference_exact
+            )
         except RiskRejected as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ExchangeError as exc:
