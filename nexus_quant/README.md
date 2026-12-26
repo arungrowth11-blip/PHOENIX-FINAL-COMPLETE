@@ -1,21 +1,34 @@
-# NEXUS QUANT — integrated paper-trading application
+# NEXUS QUANT 0.2.2 — integrated paper-trading release candidate
 
-This directory contains the versioned NEXUS QUANT source distribution and its checksum. The application is isolated from the legacy PHOENIX implementation; the PHOENIX source backup and the existing PHOENIX research PR are not modified by this branch.
+This GitHub directory is a project status/documentation area only. The executable 0.2.2 source bundle is supplied separately as `NEXUS_QUANT_SOURCE_0.2.2.zip`; it is **not yet byte-exactly imported into this repository**. Do not attempt to run code from this directory.
 
-## Source
-- `NEXUS_QUANT_SOURCE_0.2.1.tar.gz` — complete Python source, dashboard assets, documentation, tests, and workflows.
-- `SHA256SUMS.txt` — integrity checksum for the archive.
+## Verified local artifacts
 
-The source archive deliberately excludes local SQLite runtime state, Python bytecode, and pytest cache. Its project root is `nexus_quant/`.
+- Source bundle: `NEXUS_QUANT_SOURCE_0.2.2.zip`
+- SHA-256: `94d2518c782c1a0c0eafb025693ce11c48713a2035d0be513b19a038471a1163`
+- Wheel: `NEXUS_QUANT_0.2.2-py3-none-any.whl`
+- Wheel SHA-256: `56028e392c3aa25e44e740114a2c4dbb0ca7a811bc0a9c7bcddc8107af676f7e`
 
-## Local run (Python 3.11+)
-1. Extract the source archive.
-2. Open the extracted `nexus_quant/` directory.
-3. Create a virtual environment and install `python -m pip install -e '.[dev]'`.
-4. Start with `python -m app.main`.
-5. Open `http://127.0.0.1:8080`.
+## Included engineering controls
 
-## Safety and release status
-Paper-only. Public market-data adapters are read-only; the current build has no live order placement or exchange account credential workflow. The dashboard defaults to loopback binding and remote access is blocked pending authentication, authorization, TLS, and tenant isolation. A candidate signal is not a trade recommendation or proof of profitability.
+- Read-only public market-data adapters for Binance Futures, Bybit and OKX.
+- Persistent SQLite paper ledger.
+- Risk sizing, daily loss and portfolio heat gates.
+- Persistent peak-equity drawdown hard stop (default 8%).
+- Exchange-wise circuit breaker: three consecutive request failures trigger a 300-second cooldown.
+- Dashboard defaults to loopback binding; remote exposure remains blocked pending authentication/RBAC/TLS/tenant isolation.
+- Paper-only operation. There is no live order path in this release.
 
-The source passed 38 tests locally on Python 3.13.5 during packaging. GitHub Actions matrix verification will run for Python 3.11, 3.12, and 3.13 after this branch's pull request is opened. External exchange connectivity from the application runtime has not been validated in this environment; diagnostics must fail closed when network access is blocked.
+## Verification (local build environment)
+
+- 44/44 automated tests passed.
+- Python compile check passed.
+- Offline wheel build, installation and import smoke passed.
+- ASGI dashboard/API smoke checks passed.
+- Public bind security guard passed.
+
+The runtime used for these tests could not resolve/reach external exchange endpoints. Consequently app-native live connectivity is **not verified**. This release makes no claim of profitability, production deployment, public multi-user security, or million-user scale.
+
+## Repository gate
+
+The PHOENIX source backup and development branches are preserved. An attempted manual import was not checksum-clean and all incomplete transfer fragments have been removed. No GitHub CI run or PR is claimed as passing. Keep this status branch isolated; do not merge it to `main` or enable live trading until a clean source import and the remaining independent deployment/security checks are complete.
