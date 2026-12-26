@@ -1,0 +1,1 @@
+"""NEXUS QUANT application package."""

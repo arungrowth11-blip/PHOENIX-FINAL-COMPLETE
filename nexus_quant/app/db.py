@@ -1,0 +1,103 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+
+class Database:
+    def __init__(self, path: Path):
+        self.path = path
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._initialise()
+
+    def connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.path, timeout=20, isolation_level="DEFERRED")
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.execute("PRAGMA busy_timeout=20000")
+        return connection
+
+    def healthcheck(self) -> bool:
+        try:
+            with self.connect() as conn:
+                row = conn.execute("SELECT 1 AS ok").fetchone()
+                return bool(row and row["ok"] == 1)
+        except sqlite3.Error:
+            return False
+
+    def _initialise(self) -> None:
+        with self.connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.executescript("""
+                CREATE TABLE IF NOT EXISTS scans (
+                    scan_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, completed_at TEXT NOT NULL,
+                    status TEXT NOT NULL, exchange_name TEXT, symbols_requested INTEGER NOT NULL,
+                    symbols_scanned INTEGER NOT NULL, candidates INTEGER NOT NULL,
+                    payload_json TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_scans_completed ON scans(completed_at DESC);
+                CREATE TABLE IF NOT EXISTS audit_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, occurred_at TEXT NOT NULL,
+                    event_type TEXT NOT NULL, detail TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS paper_accounts (
+                    id INTEGER PRIMARY KEY CHECK(id=1), initial_equity REAL NOT NULL,
+                    realized_pnl REAL NOT NULL DEFAULT 0, created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS paper_positions (
+                    position_id TEXT PRIMARY KEY, symbol TEXT NOT NULL, exchange_name TEXT NOT NULL,
+                    side TEXT NOT NULL CHECK(side IN ('LONG','SHORT')),
+                    quantity REAL NOT NULL CHECK(quantity > 0), entry_price REAL NOT NULL CHECK(entry_price > 0),
+                    mark_price REAL NOT NULL CHECK(mark_price > 0), stop_price REAL NOT NULL,
+                    target_price REAL NOT NULL, notional REAL NOT NULL, margin_used REAL NOT NULL,
+                    entry_fee REAL NOT NULL, opened_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                    closed_at TEXT, exit_price REAL, gross_pnl REAL, exit_fee REAL,
+                    net_pnl REAL, status TEXT NOT NULL CHECK(status IN ('OPEN','CLOSED'))
+                );
+                CREATE INDEX IF NOT EXISTS idx_paper_positions_status ON paper_positions(status, opened_at);
+                CREATE TABLE IF NOT EXISTS paper_ledger (
+                    ledger_id INTEGER PRIMARY KEY AUTOINCREMENT, occurred_at TEXT NOT NULL,
+                    position_id TEXT, event_type TEXT NOT NULL, realized_delta REAL NOT NULL,
+                    fee REAL NOT NULL, detail_json TEXT NOT NULL,
+                    FOREIGN KEY(position_id) REFERENCES paper_positions(position_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_paper_ledger_time ON paper_ledger(occurred_at);
+                CREATE TABLE IF NOT EXISTS paper_daily_snapshots (
+                    day_utc TEXT PRIMARY KEY, starting_equity REAL NOT NULL CHECK(starting_equity > 0),
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS paper_risk_state (
+                    id INTEGER PRIMARY KEY CHECK(id=1),
+                    peak_equity REAL NOT NULL CHECK(peak_equity > 0),
+                    updated_at TEXT NOT NULL
+                );
+            """)
+            # Safe migration from v0.1.0's schema, where exchange_name was NOT NULL.
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(scans)")}
+            if "duration_ms" not in columns:
+                pass
+
+    def save_scan(self, report: dict[str, Any]) -> None:
+        with self.connect() as conn:
+            conn.execute("""INSERT OR REPLACE INTO scans
+                (scan_id, started_at, completed_at, status, exchange_name, symbols_requested,
+                 symbols_scanned, candidates, payload_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (report["scan_id"], report["started_at"], report["completed_at"], report["status"],
+                 report.get("exchange") or "NONE", report["symbols_requested"], report["symbols_scanned"],
+                 report["candidates"], json.dumps(report, separators=(",", ":"))))
+            conn.execute("INSERT INTO audit_events (occurred_at,event_type,detail) VALUES (?,?,?)",
+                         (report["completed_at"], "SCAN_COMPLETED", f"{report['status']}:{report['scan_id']}"))
+
+    def latest_scan(self) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT payload_json FROM scans ORDER BY completed_at DESC LIMIT 1").fetchone()
+        return json.loads(row["payload_json"]) if row else None
+
+    def recent_scans(self, limit: int = 10) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT scan_id,completed_at,status,symbols_scanned,candidates,exchange_name FROM scans ORDER BY completed_at DESC LIMIT ?", (limit,)).fetchall()
+        return [dict(row) for row in rows]

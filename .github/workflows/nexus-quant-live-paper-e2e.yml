@@ -1,0 +1,46 @@
+name: NEXUS real exchange and paper-only E2E
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "31 */6 * * *"
+  pull_request:
+    paths:
+      - "nexus_quant/**"
+      - ".github/workflows/nexus-quant-live-paper-e2e.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nexus-live-paper-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  public-data-and-paper-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: nexus_quant
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install NEXUS runtime
+        run: python -m pip install --upgrade pip && python -m pip install -e .
+      - name: Verify Binance, Bybit and OKX public market data independently
+        run: python scripts/live_exchange_check.py | tee live-exchange-check.json
+      - name: Run real-data scan plus isolated local paper-account E2E on all three venues
+        run: python scripts/paper_e2e_check.py | tee paper-e2e-check.json
+      - name: Upload actual exchange and paper E2E reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexus-live-paper-e2e-${{ github.run_id }}
+          path: |
+            nexus_quant/live-exchange-check.json
+            nexus_quant/paper-e2e-check.json
+          if-no-files-found: warn
+          retention-days: 14

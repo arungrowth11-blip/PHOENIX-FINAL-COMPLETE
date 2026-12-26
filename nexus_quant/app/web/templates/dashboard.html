@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ app_name }}</title><link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand"><div class="brand-mark">N</div><div><strong>NEXUS</strong><span>QUANT TERMINAL</span></div></div>
+      <div class="nav-label">WORKSPACE</div><div class="nav-item active">◈ &nbsp; Overview</div><div class="nav-item muted">▦ &nbsp; Market scanner <small>CORE</small></div><div class="nav-item muted">◉ &nbsp; Risk controls</div><div class="nav-item muted">⌁ &nbsp; Audit history</div>
+      <div class="side-bottom"><div class="secure-dot"></div><div><b>SAFE MODE</b><span>Read-only market data</span></div></div>
+    </aside>
+    <main class="main">
+      <header class="topbar"><div><div class="eyebrow">TRADING INTELLIGENCE / OVERVIEW</div><h1>Command Center</h1></div><div class="top-actions"><span class="pill"><i></i> PAPER / READ-ONLY</span><span class="avatar">NQ</span></div></header>
+      <section class="welcome"><div><div class="eyebrow accent">SYSTEM ONLINE · MARKET RESEARCH</div><h2>Clarity before every trade.</h2><p>Multi-timeframe market screening with capital protection first.</p></div><div class="welcome-right"><span class="label">ENGINE STATUS</span><strong id="engine-status">STANDBY</strong><span id="status-detail">Waiting for a manual scan</span></div></section>
+      <section class="metrics">
+        <article class="metric"><span class="metric-label">REFERENCE EQUITY</span><strong>${{ '{:,.0f}'.format(equity) }}</strong><small>Paper reference only</small></article>
+        <article class="metric"><span class="metric-label">MARKET UNIVERSE</span><strong>{{ top_n }}</strong><small>Highest 24h quote volume · USDT perpetuals</small></article>
+        <article class="metric"><span class="metric-label">CANDIDATES</span><strong id="candidate-count">—</strong><small>Rule-filtered, not trade orders</small></article>
+        <article class="metric"><span class="metric-label">ORDERS SUBMITTED</span><strong>0</strong><small>Order routing disabled</small></article>
+      </section>
+      <section class="panel scan-panel"><div class="panel-head"><div><div class="eyebrow">LIVE MARKET DATA</div><h3>Market scan</h3><p>Binance · Bybit · OKX public endpoints · same-exchange confirmed candles only</p></div><button id="scan-button" class="primary">Run market scan <span>↗</span></button></div><div id="scan-message" class="scan-message">No scan has been run in this session. Start a read-only scan to populate the board.</div><div class="progress-track"><div id="progress-bar"></div></div></section>
+      <section class="panel"><div class="panel-head table-head"><div><div class="eyebrow">DECISION ENGINE</div><h3>Signal watchlist</h3></div><span class="tag">4H · 1H · 30M ALIGNMENT</span></div><div class="table-wrap"><table><thead><tr><th>CONTRACT</th><th>DECISION</th><th>SIDE</th><th>RULE SCORE</th><th>LAST PRICE</th><th>RSI 30M</th><th>RATIONALE</th><th>PAPER</th></tr></thead><tbody id="decision-rows"><tr><td colspan="8" class="empty">Run a scan to view market decisions.</td></tr></tbody></table></div></section>
+      <section class="metrics paper-metrics"><article class="metric"><span class="metric-label">PAPER EQUITY</span><strong id="paper-equity">—</strong><small>Includes marked unrealized P&amp;L</small></article><article class="metric"><span class="metric-label">REALIZED P&amp;L</span><strong id="paper-realized">—</strong><small>Fees included</small></article><article class="metric"><span class="metric-label">UNREALIZED P&amp;L</span><strong id="paper-unrealized">—</strong><small>Last saved market marks</small></article><article class="metric"><span class="metric-label">OPEN POSITIONS</span><strong id="paper-open-count">0</strong><small>1x simulated leverage · no exchange orders</small></article></section>
+      <section class="panel"><div class="panel-head"><div><div class="eyebrow">SIMULATED PORTFOLIO</div><h3>Paper positions</h3><p>Manual paper fills use fresh bid/ask, conservative fees and slippage; stop/target exits are simulated.</p></div><button id="paper-refresh" class="primary secondary">Refresh marks</button></div><div class="table-wrap"><table><thead><tr><th>SYMBOL</th><th>EXCHANGE</th><th>SIDE</th><th>QTY</th><th>ENTRY</th><th>MARK</th><th>UNREALIZED</th><th>RISK</th><th>ACTION</th></tr></thead><tbody id="paper-position-rows"><tr><td colspan="9" class="empty">No open paper positions.</td></tr></tbody></table></div></section>
+      <section class="bottom-grid"><article class="panel"><div class="eyebrow">CONFIGURATION PREVIEW</div><h3>Proposed risk policy</h3><p class="integrity-text">Paper positions are simulated only. Position size is bounded by per-trade risk, per-position notional, total portfolio stop-risk and daily loss controls.</p><div class="risk-list"><div><span>Maximum risk / idea</span><b>{{ "%.2f"|format(risk_per_trade_pct) }}%</b></div><div><span>Daily loss threshold</span><b>{{ "%.2f"|format(daily_loss_pct) }}%</b></div><div><span>Maximum position size</span><b>{{ "%.2f"|format(position_size_pct) }}%</b></div><div><span>Maximum portfolio stop-risk</span><b>{{ "%.2f"|format(portfolio_risk_pct) }}%</b></div><div><span>Paper leverage cap</span><b>{{ "%.2f"|format(paper_leverage) }}×</b></div><div><span>Live execution</span><b class="blocked">DISABLED</b></div></div></article><article class="panel"><div class="eyebrow">OPERATIONAL INTEGRITY</div><h3>Execution boundary</h3><p class="integrity-text">This build has no exchange credentials, order API, withdrawal API, or live-trading route. A candidate is a research output only—not a recommendation or a promise of returns.</p><div class="integrity-footer"><span class="green-dot"></span> FAIL-CLOSED · NO ORDER PATH</div></article></section>
+      <footer> NEXUS QUANT <span>BUILD 0.2.2 · MULTI-EXCHANGE · PAPER-ONLY</span></footer>
+    </main>
+  </div>
+  <script src="/static/app.js"></script>
+</body></html>
