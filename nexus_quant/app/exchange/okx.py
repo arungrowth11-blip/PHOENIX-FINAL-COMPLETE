@@ -73,6 +73,54 @@ class OKXSwapPublic(PublicExchange):
         return self.validate_series([x for x in rows if x.close_time_ms < now_ms and x.confirmed], timeframe, now_ms)
 
 
+    async def historical_candles(self, market: Market, timeframe: str, *,
+                                 start_ms: int, end_ms: int) -> list[Candle]:
+        mapping = {"4h": "4H", "1h": "1H", "30m": "30m"}
+        if timeframe not in mapping or start_ms <= 0 or end_ms <= start_ms:
+            raise ExchangeError("OKX_LINEAR_SWAP: invalid historical candle range")
+        interval = self.supported_timeframes[timeframe]
+        cursor_after = end_ms + 1
+        rows_by_open: dict[int, Candle] = {}
+        for _ in range(1000):
+            if cursor_after <= start_ms:
+                break
+            payload = await self._get("api/v5/market/history-candles", {
+                "instId": market.exchange_symbol, "bar": mapping[timeframe],
+                "after": str(cursor_after), "limit": "300",
+            })
+            raw = payload.get("data", [])
+            if not raw:
+                break
+            opens = []
+            for item in raw:
+                try:
+                    open_ms = int(item[0])
+                    close_ms = open_ms + interval - 1
+                    opens.append(open_ms)
+                    if (start_ms <= open_ms <= end_ms - interval
+                            and close_ms < int(time.time() * 1000) and str(item[8]) == "1"):
+                        rows_by_open[open_ms] = Candle(
+                            open_ms, close_ms, float(item[1]), float(item[2]),
+                            float(item[3]), float(item[4]), float(item[5]),
+                            float(item[7]), True,
+                        )
+                except (IndexError, TypeError, ValueError) as exc:
+                    raise ExchangeError(f"OKX_LINEAR_SWAP: malformed historical {timeframe} candle") from exc
+            oldest = min(opens)
+            next_after = oldest - 1
+            if next_after >= cursor_after or len(raw) < 300:
+                break
+            cursor_after = next_after
+        else:
+            raise ExchangeError("OKX_LINEAR_SWAP: historical candle pagination limit exceeded")
+        result = [rows_by_open[key] for key in sorted(rows_by_open)]
+        if not result:
+            raise ExchangeError("OKX_LINEAR_SWAP: historical range returned no confirmed candles")
+        for previous, current in zip(result, result[1:]):
+            if current.open_time_ms - previous.open_time_ms != interval:
+                raise ExchangeError("OKX_LINEAR_SWAP: historical candles contain duplicate/gapped intervals")
+        return result
+
     async def _instrument_row(self, market: Market) -> dict[str, Any]:
         payload = await self._get("api/v5/public/instruments", {"instType": "SWAP"})
         item = next((x for x in payload.get("data", []) if x.get("instId") == market.exchange_symbol), None)
@@ -153,9 +201,35 @@ class OKXSwapPublic(PublicExchange):
     async def funding_history(self, market: Market, *, start_ms: int, end_ms: int) -> list[FundingEvent]:
         if start_ms <= 0 or end_ms < start_ms:
             raise ExchangeError("OKX_LINEAR_SWAP: invalid funding history range")
-        payload = await self._get("api/v5/public/funding-history", {
-            "instId": market.exchange_symbol, "before": str(end_ms), "after": str(start_ms), "limit": "100"
-        })
-        return [FundingEvent(self.name, market.exchange_symbol, int(row["fundingTime"]),
-                             Decimal(str(row["fundingRate"])), None,
-                             "OKX_V5_PUBLIC_FUNDING_HISTORY_NO_MARK") for row in payload.get("data", [])]
+        cursor_after = end_ms + 1
+        events: dict[int, FundingEvent] = {}
+        for _ in range(100):
+            if cursor_after <= start_ms:
+                break
+            payload = await self._get("api/v5/public/funding-rate-history", {
+                "instId": market.exchange_symbol, "after": str(cursor_after), "limit": "400"
+            })
+            raw = payload.get("data", [])
+            if not raw:
+                break
+            times = []
+            for row in raw:
+                ts = int(row["fundingTime"])
+                times.append(ts)
+                if start_ms <= ts <= end_ms:
+                    realized = row.get("realizedRate")
+                    if realized in (None, ""):
+                        raise ExchangeError("OKX_LINEAR_SWAP: historical funding event lacks actual realizedRate")
+                    events[ts] = FundingEvent(
+                        self.name, market.exchange_symbol, ts, Decimal(str(realized)), None,
+                        "OKX_V5_PUBLIC_FUNDING_RATE_HISTORY_REALIZED_RATE_NO_MARK"
+                    )
+            oldest = min(times)
+            next_after = oldest - 1
+            if next_after >= cursor_after or len(raw) < 400:
+                break
+            cursor_after = next_after
+        else:
+            raise ExchangeError("OKX_LINEAR_SWAP: funding history pagination limit exceeded")
+        return [events[key] for key in sorted(events)]
+
