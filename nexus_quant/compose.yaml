@@ -22,7 +22,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: nexus-quant:0.3.0
+    image: nexus-quant:${NEXUS_IMAGE_TAG:-0.3.0}
     restart: unless-stopped
     depends_on:
       volume-init:
