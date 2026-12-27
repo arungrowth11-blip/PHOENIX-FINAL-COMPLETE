@@ -202,5 +202,10 @@ def test_liquidation_trigger_uses_mark_price_while_exit_fill_uses_bid_ask(tmp_pa
     )
     assert result["status"]=="CLOSED"
     assert result["reason"]=="LIQUIDATION_TRIGGERED"
-    # Trigger came from mark below liquidation; exit was executed from the bid side.
-    assert Decimal(result["position"]["exit_price_exact"]) > liquidation
+    # Trigger came from mark below liquidation; exit fill applies adverse long-side
+    # slippage to the executable bid, so it can be below the liquidation threshold.
+    expected_exit = (executable_bid * (Decimal("1") - Decimal("3") / Decimal("10000"))).quantize(
+        Decimal("0.1"), rounding="ROUND_FLOOR"
+    )
+    assert Decimal(result["position"]["exit_price_exact"]) == expected_exit
+    assert Decimal(result["position"]["exit_price_exact"]) < executable_bid
