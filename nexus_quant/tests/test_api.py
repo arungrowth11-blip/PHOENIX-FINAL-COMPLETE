@@ -5,6 +5,8 @@ import time
 from fastapi.testclient import TestClient
 
 from app.config import Settings
+from app.derivatives.models import FundingSnapshot
+from decimal import Decimal
 from app.db import Database
 from app.main import create_app, refresh_paper_marks
 from tests.test_scanner_resilience import WorkingExchange
@@ -56,6 +58,13 @@ class CandidateExchange:
     async def __aenter__(self): return self
     async def __aexit__(self, *_): pass
     async def server_time_ms(self): return self.now
+    async def funding_snapshot(self, market_obj):
+        return FundingSnapshot(
+            self.name, market_obj.exchange_symbol, Decimal("0.0001"),
+            self.now, self.now + 8 * 60 * 60 * 1000,
+            Decimal(str(market_obj.last_price)), self.now, "TEST_FIXTURE",
+        )
+    async def funding_history(self, market_obj, *, start_ms, end_ms): return []
     async def market_universe(self):
         close = candidate_candles("30m", 60, end_ms=self.now)[-1].close
         return [market("OKX_LINEAR_SWAP", observed_at_ms=self.now,
@@ -178,6 +187,13 @@ async def test_grouped_paper_mark_refresh_triggers_stop_from_fresh_exchange_quot
         async def __aenter__(self): return self
         async def __aexit__(self, *_): pass
         async def server_time_ms(self): return now
+        async def funding_snapshot(self, market_obj):
+            return FundingSnapshot(
+                self.name, market_obj.exchange_symbol, Decimal("0.0001"),
+                now, now + 8 * 60 * 60 * 1000,
+                Decimal(str(market_obj.last_price)), now, "TEST_FIXTURE",
+            )
+        async def funding_history(self, market_obj, *, start_ms, end_ms): return []
         async def market_universe(self):
             stop = portfolio.positions()[0]["stop_price"]
             last = stop - 10.0
