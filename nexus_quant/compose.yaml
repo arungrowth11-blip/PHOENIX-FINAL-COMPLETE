@@ -80,8 +80,8 @@ services:
     depends_on:
       nexus-app:
         condition: service_healthy
-    env_file:
-      - .env.production
+    environment:
+      NEXUS_DOMAIN: ${NEXUS_DOMAIN:?Set NEXUS_DOMAIN in .env.production}
     ports:
       - "80:80"
       - "443:443"
