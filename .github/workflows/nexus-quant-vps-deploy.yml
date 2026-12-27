@@ -114,7 +114,7 @@ jobs:
             printf 'NEXUS_IMAGE_TAG=%s\n' "$GITHUB_SHA"
             printf 'SESSION_SECRET=%s\n' "$SESSION_SECRET"
             printf 'SESSION_TTL_HOURS=12\nNEXUS_ADMIN_EMAIL=%s\n' "$NEXUS_ADMIN_EMAIL"
-            printf 'EXCHANGE_PRIORITY=OKX,BYBIT,BINANCE\nAUTO_SCAN=false\n'
+            printf 'EXCHANGE_PRIORITY=OKX,BYBIT,BINANCE\nAUTO_SCAN=true\n'
             printf 'SCAN_INTERVAL_SECONDS=1800\nPAPER_MARK_INTERVAL_SECONDS=30\n'
             printf 'PAPER_EQUITY_USDT=10000\nMAX_RISK_PER_TRADE_PCT=0.5\n'
             printf 'MAX_DAILY_LOSS_PCT=2.0\nMAX_DRAWDOWN_PCT=8.0\n'
@@ -212,6 +212,11 @@ jobs:
             fi
             exit 5
           fi
+
+          # Create a fresh post-deploy snapshot and prove it can be restored without
+          # overwriting any active tenant database.
+          compose "$RELEASE" exec -T nexus-app python scripts/run_backup.py
+          compose "$RELEASE" exec -T nexus-app python scripts/run_restore_drill.py
 
           HEALTHY=0
           for attempt in $(seq 1 36); do
