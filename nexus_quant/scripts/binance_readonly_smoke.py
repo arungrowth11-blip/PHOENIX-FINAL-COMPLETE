@@ -95,9 +95,11 @@ async def run_smoke() -> dict[str, object]:
         checks.extend(["spot_ping", "spot_exchange_info", "spot_ticker"])
 
         # Signed Spot account read confirms API-key authentication; account details are not logged.
+        spot_account_clock = await _get_json(session, SPOT, "/api/v3/time")
+        spot_account_ms = int(spot_account_clock["serverTime"])
         spot_account = await _get_json(
             session, SPOT, "/api/v3/account",
-            params={"timestamp": spot_ms, "recvWindow": 5000},
+            params={"timestamp": spot_account_ms, "recvWindow": 5000},
             api_key=api_key, api_secret=api_secret,
         )
         if not isinstance(spot_account, dict) or "balances" not in spot_account:
@@ -130,18 +132,22 @@ async def run_smoke() -> dict[str, object]:
         checks.extend(["futures_ping", "futures_mark_index_funding", "futures_exchange_info_filters"])
 
         # Signed Futures account and maintenance leverage tiers are GET-only endpoints.
+        futures_account_clock = await _get_json(session, FUTURES, "/fapi/v1/time")
+        futures_account_ms = int(futures_account_clock["serverTime"])
         futures_account = await _get_json(
             session, FUTURES, "/fapi/v2/account",
-            params={"timestamp": futures_ms, "recvWindow": 5000},
+            params={"timestamp": futures_account_ms, "recvWindow": 5000},
             api_key=api_key, api_secret=api_secret,
         )
         if not isinstance(futures_account, dict) or "assets" not in futures_account:
             raise ReadOnlySmokeError("Binance Futures signed account response is incomplete")
         checks.append("futures_signed_readonly_account")
 
+        bracket_clock = await _get_json(session, FUTURES, "/fapi/v1/time")
+        bracket_ms = int(bracket_clock["serverTime"])
         brackets = await _get_json(
             session, FUTURES, "/fapi/v1/leverageBracket",
-            params={"symbol": "BTCUSDT", "timestamp": futures_ms, "recvWindow": 5000},
+            params={"symbol": "BTCUSDT", "timestamp": bracket_ms, "recvWindow": 5000},
             api_key=api_key, api_secret=api_secret,
         )
         bracket_rows = brackets if isinstance(brackets, list) else [brackets]
