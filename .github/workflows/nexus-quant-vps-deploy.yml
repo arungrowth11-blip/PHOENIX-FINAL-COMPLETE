@@ -169,7 +169,7 @@ jobs:
           tar -xzf "$RELEASE/nexus-deploy-bundle.tgz" -C "$RELEASE"
           rm -f "$RELEASE/nexus-deploy-bundle.tgz"
           chmod 600 "$RELEASE/.env.production"
-          sudo -n docker load -i <(gzip -dc "$RELEASE/nexus-image.tar.gz")
+          gunzip -c "$RELEASE/nexus-image.tar.gz" | sudo -n docker load
           rm -f "$RELEASE/nexus-image.tar.gz"
           compose() {
             local dir="$1"; shift
