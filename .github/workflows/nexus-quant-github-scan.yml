@@ -1,0 +1,82 @@
+name: NEXUS QUANT — GitHub scheduled paper research
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 * * * *'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: nexus-github-paper-research
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    name: One-hour public market scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CODE_BRANCH: nexus-quant-production-hardening-2026-12-26
+      EXCHANGE_PRIORITY: BINANCE,OKX,BYBIT
+      TOP_N_MARKETS: '20'
+      NEXUS_DATA_DIR: ./data
+      NEXUS_REPORT_DIR: ./reports
+    steps:
+      - name: Checkout NEXUS research branch
+        uses: actions/checkout@v4
+        with:
+          ref: nexus-quant-production-hardening-2026-12-26
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: nexus_quant/pyproject.toml
+      - name: Install NEXUS
+        working-directory: nexus_quant
+        run: python -m pip install --upgrade pip && python -m pip install -e .
+      - name: Restore latest successful paper research state
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p data reports
+          PREVIOUS_RUN="$(gh run list --workflow nexus-quant-github-scan.yml --branch main --status success --limit 10 --json databaseId --jq '.[0].databaseId // empty')"
+          if [[ -n "$PREVIOUS_RUN" ]]; then
+            echo "Restoring prior successful state from run $PREVIOUS_RUN"
+            gh run download "$PREVIOUS_RUN" --name nexus-paper-state --dir data
+          else
+            echo 'No previous successful state artifact; starting a new paper research ledger.'
+          fi
+          if [[ -f data/github-paper-state.sqlite3 ]]; then
+            python - <<'PY'
+import sqlite3
+db = sqlite3.connect('data/github-paper-state.sqlite3')
+result = db.execute('PRAGMA quick_check').fetchone()
+assert result and result[0] == 'ok', result
+db.close()
+print('Restored SQLite state integrity: OK')
+PY
+          fi
+      - name: Run NEXUS public-data multi-symbol scan
+        working-directory: nexus_quant
+        run: python scripts/run_github_scan.py
+      - name: Upload persistent paper research state
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexus-paper-state
+          path: nexus_quant/data/github-paper-state.sqlite3
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Upload scan report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexus-scan-report-${{ github.run_id }}
+          path: nexus_quant/reports/*.json
+          if-no-files-found: warn
+          retention-days: 30
